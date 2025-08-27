@@ -6,6 +6,7 @@
 #### 软件架构
 软件架构说明
 前端通过较为基础的Vue3来实现UI展示，后端通过mysql+express+openAi+deepseek(实现Ai绘画和Ai交流功能)，
+使用node 版本 v22.18.0
 
 
 
@@ -13,6 +14,7 @@
 前端
 1.  npm install
 2.  npm run dev
+
 后端
 1.  npm install
 2   npm start
