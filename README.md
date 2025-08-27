@@ -25,6 +25,7 @@
 1.    Ai功能的实现要从火山方舟引擎（https://console.volcengine.com/ark/region:ark+cn-beijing/openManagement?LLM=%7B%7D&OpenTokenDrawer=false）获取Api_key后激活Ai绘图（https://console.volcengine.com/ark/region:ark+cn-beijing/experience/vision?type=GenImage）和Ai交流（https://console.volcengine.com/ark/region:ark+cn-beijing/experience/chat?id=excs-202508260242-[-MxwFBn50FeFAfGfk2R4Y]）再使用，
 2.    works数据表中部分图片链接已经失效，使用后如果想展示全部图片，要在数据表中更改图片链接（数据表已更新）
 3.    对于1.0版本的my-work路由中图片无法显示情况，请删除前端文件中的my-works.vue在原来路径使用新视图
+4   请在后端的image.js中更新api_key,创作者还苦逼是学生党，没有money!!!
 
 #### 参与贡献
 
