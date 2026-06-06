@@ -1,13 +1,17 @@
 <template>
-  <div id="app" class="app-container">
+  <Layout v-if="!isLoginPage">
     <router-view />
-  </div>
+  </Layout>
+  <router-view v-else />
 </template>
 
-<script>
-export default {
-  name: 'App'
-}
+<script setup>
+import { computed } from 'vue'
+import { useRoute } from 'vue-router'
+import Layout from './Layout.vue'
+
+const route = useRoute()
+const isLoginPage = computed(() => route.path === '/login')
 </script>
 
 <style lang="scss">
@@ -17,46 +21,103 @@ export default {
   box-sizing: border-box;
 }
 
-.app-container {
-  min-height: 100vh;
-  background-color: #1e1e1e;
-  color: #f8f8f8;
-  font-family: 'Inter', 'PingFang SC', sans-serif;
+:root {
+  --bg-primary: #0d0d0d;
+  --bg-secondary: #121212;
+  --bg-card: rgba(255, 255, 255, 0.04);
+  --bg-card-hover: rgba(255, 255, 255, 0.07);
+  --text-primary: #f8fafc;
+  --text-secondary: #9ca3af;
+  --text-muted: #6b7280;
+  --accent-primary: #7C3AED;
+  --accent-secondary: #A78BFA;
+  --accent-cyan: #06B6D4;
+  --accent-gradient: linear-gradient(90deg, #7C3AED, #A78BFA);
+  --success: #10B981;
+  --error: #ef4444;
+  --warning: #f59e0b;
+  --border-color: rgba(255, 255, 255, 0.08);
+  --border-accent: rgba(124, 58, 237, 0.25);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.5);
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
+  --z-dropdown: 100;
+  --z-sticky: 200;
+  --z-modal: 300;
+  --z-toast: 400;
 }
 
-// 全局渐变按钮
+body {
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: 'Inter', 'PingFang SC', 'Noto Sans SC', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 3px;
+
+  &:hover {
+    background: rgba(255, 255, 255, 0.2);
+  }
+}
+
 .gradient-btn {
-  background: linear-gradient(90deg, #7B2CFF, #C76EFF);
+  background: linear-gradient(90deg, #7C3AED, #A78BFA);
   border: none;
   color: white;
-  transition: all 0.3s ease;
-  
+  transition: all 0.25s ease;
+
   &:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 4px 15px rgba(123, 44, 255, 0.4);
+    background: linear-gradient(90deg, #6D28D9, #8B5CF6);
+    color: white;
+    box-shadow: 0 4px 15px rgba(124, 58, 237, 0.4);
+    transform: translateY(-1px);
   }
-  
+
   &:active {
     transform: scale(0.98);
   }
 }
 
-// 毛玻璃效果
 .glass-card {
-  background: rgba(248, 248, 248, 0.1);
-  backdrop-filter: blur(10px);
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--bg-card);
+  backdrop-filter: blur(12px);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-color);
 }
 
-// 悬浮卡片效果
 .hover-card {
   transition: all 0.3s ease;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
-  
+
   &:hover {
-    transform: translateY(-5px);
-    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.25);
+    transform: translateY(-4px);
+    box-shadow: var(--shadow-lg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 </style>

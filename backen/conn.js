@@ -1,14 +1,241 @@
-const mysql = require('mysql');
+require('dotenv').config();
 
-var conn = mysql.createConnection({
-  host     : 'localhost',
-  user     : 'root',
-  password : '',
-  database : 'ai_drawing'
-});
- 
-conn.connect(()=>{
-	console.log('数据库连接成功！');
+const fs = require('fs');
+const path = require('path');
+const { DatabaseSync } = require('node:sqlite');
+
+const dataDir = path.join(__dirname, 'data');
+if (!fs.existsSync(dataDir)) {
+  fs.mkdirSync(dataDir, { recursive: true });
+}
+
+const dbPath = process.env.SQLITE_PATH || path.join(dataDir, 'app.db');
+const db = new DatabaseSync(dbPath);
+
+console.log(`SQLite database ready: ${dbPath}`);
+
+db.exec('PRAGMA foreign_keys = ON');
+
+function normalizeArgs(params, callback) {
+  if (typeof params === 'function') {
+    return { params: [], callback: params };
+  }
+
+  return {
+    params: Array.isArray(params) ? params : [],
+    callback,
+  };
+}
+
+function isSelect(sql) {
+  return /^\s*select/i.test(sql) || /^\s*pragma/i.test(sql);
+}
+
+function queryInternal(sql, params = []) {
+  const statement = db.prepare(sql);
+
+  if (isSelect(sql)) {
+    return statement.all(...params);
+  }
+
+  const result = statement.run(...params);
+  return {
+    insertId: Number(result.lastInsertRowid || 0),
+    affectedRows: Number(result.changes || 0),
+    changes: Number(result.changes || 0),
+  };
+}
+
+async function queryAsync(sql, params = []) {
+  return queryInternal(sql, params);
+}
+
+async function ensureColumn(tableName, columnName, alterSql) {
+  const columns = await queryAsync(`PRAGMA table_info(${tableName})`);
+  const exists = columns.some((column) => column.name === columnName);
+
+  if (!exists) {
+    await queryAsync(alterSql);
+  }
+}
+
+async function initializeDatabase() {
+  await queryAsync(`
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT NOT NULL UNIQUE,
+      password TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'user',
+      email TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+
+  await queryAsync(`
+    CREATE TABLE IF NOT EXISTS works (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      description TEXT,
+      image_url TEXT,
+      video_url TEXT,
+      media_type TEXT NOT NULL DEFAULT 'image',
+      tags TEXT DEFAULT '[]',
+      prompt TEXT NOT NULL,
+      author INTEGER NOT NULL,
+      is_public INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      likes INTEGER NOT NULL DEFAULT 0,
+      views INTEGER NOT NULL DEFAULT 0,
+      downloads INTEGER NOT NULL DEFAULT 0,
+      FOREIGN KEY(author) REFERENCES users(id)
+    )
+  `);
+
+  await queryAsync(`
+    CREATE TABLE IF NOT EXISTS ai_chat_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      question TEXT,
+      answer TEXT,
+      content TEXT,
+      role TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(user_id) REFERENCES users(id)
+    )
+  `);
+
+  await queryAsync(`
+    CREATE TABLE IF NOT EXISTS keywords_stats (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      keyword TEXT NOT NULL UNIQUE,
+      usage_count INTEGER NOT NULL DEFAULT 0
+    )
+  `);
+
+  await queryAsync(`
+    CREATE TABLE IF NOT EXISTS work_views (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      work_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(work_id) REFERENCES works(id),
+      FOREIGN KEY(user_id) REFERENCES users(id)
+    )
+  `);
+
+  await ensureColumn('users', 'email', 'ALTER TABLE users ADD COLUMN email TEXT');
+  await ensureColumn('users', 'created_at', 'ALTER TABLE users ADD COLUMN created_at TEXT');
+  await ensureColumn('works', 'description', 'ALTER TABLE works ADD COLUMN description TEXT');
+  await ensureColumn('works', 'image_url', 'ALTER TABLE works ADD COLUMN image_url TEXT');
+  await ensureColumn('works', 'video_url', 'ALTER TABLE works ADD COLUMN video_url TEXT');
+  await ensureColumn('works', 'media_type', "ALTER TABLE works ADD COLUMN media_type TEXT DEFAULT 'image'");
+  await ensureColumn('works', 'updated_at', 'ALTER TABLE works ADD COLUMN updated_at TEXT');
+  await ensureColumn('works', 'likes', 'ALTER TABLE works ADD COLUMN likes INTEGER NOT NULL DEFAULT 0');
+  await ensureColumn('works', 'views', 'ALTER TABLE works ADD COLUMN views INTEGER NOT NULL DEFAULT 0');
+  await ensureColumn('works', 'downloads', 'ALTER TABLE works ADD COLUMN downloads INTEGER NOT NULL DEFAULT 0');
+
+  await queryAsync(`
+    UPDATE users
+    SET created_at = COALESCE(NULLIF(created_at, ''), CURRENT_TIMESTAMP)
+  `);
+
+  await queryAsync(`
+    UPDATE works
+    SET media_type = CASE
+      WHEN video_url IS NOT NULL AND TRIM(video_url) <> '' THEN 'video'
+      ELSE COALESCE(NULLIF(media_type, ''), 'image')
+    END
+  `);
+
+  await queryAsync(`
+    UPDATE works
+    SET updated_at = COALESCE(NULLIF(updated_at, ''), created_at, CURRENT_TIMESTAMP)
+  `);
+
+  const existingUsers = await queryAsync('SELECT COUNT(*) AS count FROM users');
+  if ((existingUsers[0]?.count || 0) === 0) {
+    await queryAsync(
+      `
+        INSERT INTO users (username, password, role, email, created_at)
+        VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+      `,
+      ['admin', 'admin', 'admin', 'admin@example.com']
+    );
+
+    await queryAsync(
+      `
+        INSERT INTO users (username, password, role, email, created_at)
+        VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+      `,
+      ['user', 'password', 'user', 'user@example.com']
+    );
+  }
+}
+
+initializeDatabase().catch((error) => {
+  console.error('SQLite database initialization failed:', error);
 });
 
-module.exports = conn;
+function query(sql, params, callback) {
+  const normalized = normalizeArgs(params, callback);
+
+  try {
+    const result = queryInternal(sql, normalized.params);
+    if (normalized.callback) {
+      normalized.callback(null, result);
+    }
+    return result;
+  } catch (error) {
+    if (normalized.callback) {
+      normalized.callback(error);
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+module.exports = {
+  query,
+  db,
+  path: dbPath,
+  close(callback) {
+    try {
+      db.close();
+      if (callback) callback(null);
+    } catch (error) {
+      if (callback) callback(error);
+    }
+  },
+  serialize(handler) {
+    return handler();
+  },
+  run(sql, params, callback) {
+    return query(sql, params, callback);
+  },
+  all(sql, params, callback) {
+    const normalized = normalizeArgs(params, callback);
+    try {
+      const statement = db.prepare(sql);
+      const rows = statement.all(...normalized.params);
+      if (normalized.callback) normalized.callback(null, rows);
+      return rows;
+    } catch (error) {
+      if (normalized.callback) normalized.callback(error);
+      return undefined;
+    }
+  },
+  get(sql, params, callback) {
+    const normalized = normalizeArgs(params, callback);
+
+    try {
+      const statement = db.prepare(sql);
+      const row = statement.get(...normalized.params);
+      if (normalized.callback) normalized.callback(null, row);
+      return row;
+    } catch (error) {
+      if (normalized.callback) normalized.callback(error);
+      return undefined;
+    }
+  },
+};

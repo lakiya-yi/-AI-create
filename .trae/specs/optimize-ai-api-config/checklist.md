@@ -1,0 +1,10 @@
+- [x] AI 配置模块 `backen/config/ai.js` 已创建，包含 baseURL、apiKey、模型名称
+- [x] `.env` 文件已创建，包含数据库和 AI API 环境变量配置
+- [x] `backen/conn.js` 从环境变量读取数据库配置
+- [x] `backen/server.js` 顶部引入 dotenv 加载环境变量
+- [x] `backen/router/image.js` 使用集中配置模块，不再硬编码 API 配置
+- [x] 图片生成模型已切换为 `agnes-image-2.0-flash`
+- [x] 文本聊天模型已切换为 `agnes-2.0-flash`
+- [x] 新增视频生成接口 `/ai/generate-video`，使用 `agnes-video-v2.0` 模型
+- [x] 数据库 SQL 中 `ai_chat_history.model_name` 默认值已更新为 `agnes-2.0-flash`
+- [x] 所有 API 调用使用新的 Agnes AI 端点 `https://apihub.agnes-ai.com/v1`

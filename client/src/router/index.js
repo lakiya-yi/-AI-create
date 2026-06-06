@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import Login from '../views/Login.vue'
 import Gallery from '../views/Gallery.vue'
 import MyWorks from '../views/MyWorks.vue'
@@ -67,7 +68,7 @@ router.beforeEach(async (to, from, next) => {
 
     // 核心：直接请求API获取当前用户状态（无需携带token）
     // 注：若API需基于cookie会话识别用户，需确保请求自动携带cookie（浏览器默认会携带同域cookie）
-    const response = await fetch('http://localhost:3000/api/users/current', {
+    const response = await fetch('/api/users/current', {
       credentials: 'include' // 关键：允许跨域请求携带cookie（若前端与后端端口不同，需添加此配置）
     })
     const result = await response.json()
@@ -83,11 +84,13 @@ router.beforeEach(async (to, from, next) => {
     // 情况1：需登录但未认证
     if (to.meta.requiresAuth && !isAuthenticated) {
       console.log('❌ 权限不足：需登录，当前未认证 → 重定向到登录页')
-      next('/login')
+      ElMessage.warning('请先登录后再访问该页面')
+      next(`/login?redirect=${encodeURIComponent(to.fullPath)}`)
     }
     // 情况2：需管理员权限但角色不符
     else if (to.meta.requiresAdmin && userRole !== 'admin') {
       console.log(`❌ 权限不足：需管理员角色，当前角色=${userRole} → 重定向到作品列表页`)
+      ElMessage.error('没有管理员权限，已为您返回作品广场')
       next('/gallery')
     }
     // 情况3：允许访问
@@ -105,9 +108,11 @@ router.beforeEach(async (to, from, next) => {
     // 需登录的路由默认判定为未认证，重定向到登录页；公开路由允许访问
     if (to.meta.requiresAuth) {
       console.log('❌ API请求失败，需登录路由 → 重定向到登录页')
-      next('/login')
+      ElMessage.error('登录状态校验失败，请重新登录')
+      next(`/login?redirect=${encodeURIComponent(to.fullPath)}`)
     } else {
       console.log('✅ API请求失败，公开路由 → 允许访问')
+      ElMessage.warning('当前网络异常，部分功能可能不可用')
       next()
     }
   }

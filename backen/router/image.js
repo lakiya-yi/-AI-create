@@ -1,868 +1,1245 @@
-var express = require('express');
-var router = express.Router();
-const conn = require('../mysql/conn.js');
+const express = require('express');
+const fs = require('fs');
+const path = require('path');
 const axios = require('axios');
-const OpenAI = require('openai'); // 注意：CommonJS环境用require引入，而非import
+const OpenAI = require('openai');
+const conn = require('../conn.js');
+const aiConfig = require('../config/ai.js');
 
-// 初始化OpenAI客户端
+const router = express.Router();
+
 const openai = new OpenAI({
-  apiKey: '48955f07-670b-46d2-95ab-06c4258d45f6', // 建议后续迁移到环境变量
-  baseURL: 'https://ark.cn-beijing.volces.com/api/v3',
+  apiKey: aiConfig.apiKey,
+  baseURL: aiConfig.baseURL,
 });
 
-// 定义图片生成的路由接口（GET或POST均可，这里用GET示例）
+function queryAsync(sql, params = []) {
+  return new Promise((resolve, reject) => {
+    conn.query(sql, params, (err, data) => {
+      if (err) return reject(err);
+      resolve(data);
+    });
+  });
+}
+
+function requireLogin(req, res) {
+  if (!req.session.user) {
+    res.status(401).json({
+      success: false,
+      message: '请先登录后再操作',
+    });
+    return false;
+  }
+
+  return true;
+}
+
+function extractImageUrls(response) {
+  if (!response?.data || !Array.isArray(response.data)) return [];
+  return response.data.map((item) => item?.url).filter(Boolean);
+}
+
+function getAiErrorMessage(error) {
+  if (error?.code === 'ECONNABORTED') {
+    return '视频服务响应较慢，请稍后重试';
+  }
+
+  if ([503, 504].includes(error?.response?.status)) {
+    return '视频服务暂时繁忙，请稍后重试';
+  }
+
+  return (
+    error?.response?.data?.error?.message ||
+    error?.response?.data?.detail ||
+    error?.error?.message ||
+    error?.message ||
+    '未知错误'
+  );
+}
+
+function sanitizePromptText(value) {
+  return String(value || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function truncateText(value, maxLength = 800) {
+  const text = sanitizePromptText(value);
+  if (text.length <= maxLength) return text;
+  return `${text.slice(0, maxLength - 1)}…`;
+}
+
+function extractChatTextContent(message) {
+  const content = message?.content;
+
+  if (typeof content === 'string') {
+    return content.trim();
+  }
+
+  if (Array.isArray(content)) {
+    return content
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (item?.type === 'text' && typeof item.text === 'string') return item.text;
+        return '';
+      })
+      .join(' ')
+      .trim();
+  }
+
+  return '';
+}
+
+async function analyzeReferenceImage(imageUrl) {
+  const completion = await openai.chat.completions.create({
+    model: aiConfig.models.vision,
+    temperature: 0.2,
+    messages: [
+      {
+        role: 'system',
+        content:
+          '你是图像创作助手。请分析参考图中最适合用于图生图约束的信息，并输出严格 JSON。不要输出 markdown，不要解释。',
+      },
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text:
+              '请提炼这张参考图的关键信息，返回 JSON，字段固定为 subject, scene, composition, palette, lighting, style, texture, mood, preserved_details。每个字段是简短中文字符串，preserved_details 用顿号分隔。只返回 JSON 对象。',
+          },
+          {
+            type: 'image_url',
+            image_url: {
+              url: imageUrl,
+              detail: 'high',
+            },
+          },
+        ],
+      },
+    ],
+  });
+
+  const rawText = extractChatTextContent(completion?.choices?.[0]?.message);
+  if (!rawText) return null;
+
+  const jsonTextMatch = rawText.match(/\{[\s\S]*\}/);
+  const jsonText = jsonTextMatch ? jsonTextMatch[0] : rawText;
+
+  try {
+    const parsed = JSON.parse(jsonText);
+    return {
+      subject: truncateText(parsed?.subject, 120),
+      scene: truncateText(parsed?.scene, 120),
+      composition: truncateText(parsed?.composition, 160),
+      palette: truncateText(parsed?.palette, 120),
+      lighting: truncateText(parsed?.lighting, 120),
+      style: truncateText(parsed?.style, 120),
+      texture: truncateText(parsed?.texture, 120),
+      mood: truncateText(parsed?.mood, 120),
+      preservedDetails: truncateText(parsed?.preserved_details, 200),
+    };
+  } catch (error) {
+    console.warn('Failed to parse reference image analysis:', rawText);
+    return null;
+  }
+}
+
+function buildReferenceAwarePrompt(userPrompt, referenceSummary) {
+  const cleanPrompt = sanitizePromptText(userPrompt);
+  if (!referenceSummary) {
+    return cleanPrompt;
+  }
+
+  const segments = [
+    cleanPrompt,
+    referenceSummary.subject ? `保留参考图主体特征：${referenceSummary.subject}` : '',
+    referenceSummary.scene ? `延续参考图场景信息：${referenceSummary.scene}` : '',
+    referenceSummary.composition ? `保持相近构图与视角：${referenceSummary.composition}` : '',
+    referenceSummary.palette ? `沿用参考图色彩关系：${referenceSummary.palette}` : '',
+    referenceSummary.lighting ? `延续光线表现：${referenceSummary.lighting}` : '',
+    referenceSummary.style ? `保留画面风格：${referenceSummary.style}` : '',
+    referenceSummary.texture ? `保留材质与细节质感：${referenceSummary.texture}` : '',
+    referenceSummary.mood ? `保持画面情绪：${referenceSummary.mood}` : '',
+    referenceSummary.preservedDetails ? `优先保留这些识别特征：${referenceSummary.preservedDetails}` : '',
+    '在满足以上参考图特征的前提下，再执行用户的新创意要求，避免偏离主体身份、场景核心元素和整体视觉语言。',
+  ].filter(Boolean);
+
+  return truncateText(segments.join('；'), 1800);
+}
+
+function buildReferenceAwareVideoPrompt(userPrompt, referenceSummary) {
+  const cleanPrompt = sanitizePromptText(userPrompt);
+  if (!referenceSummary) {
+    return cleanPrompt;
+  }
+
+  const segments = [
+    cleanPrompt,
+    referenceSummary.subject ? `视频主体保持为：${referenceSummary.subject}` : '',
+    referenceSummary.scene ? `场景延续：${referenceSummary.scene}` : '',
+    referenceSummary.composition ? `镜头构图参考：${referenceSummary.composition}` : '',
+    referenceSummary.palette ? `色彩风格参考：${referenceSummary.palette}` : '',
+    referenceSummary.lighting ? `光线氛围参考：${referenceSummary.lighting}` : '',
+    referenceSummary.style ? `整体视觉风格参考：${referenceSummary.style}` : '',
+    referenceSummary.texture ? `材质与表面细节参考：${referenceSummary.texture}` : '',
+    referenceSummary.mood ? `情绪氛围参考：${referenceSummary.mood}` : '',
+    referenceSummary.preservedDetails ? `这些识别特征优先保留：${referenceSummary.preservedDetails}` : '',
+    '在保留以上参考图关键信息的前提下生成视频，主体身份和核心场景不要漂移，动作自然，镜头稳定。',
+  ].filter(Boolean);
+
+  return truncateText(segments.join('；'), 1800);
+}
+
+function parseVideoSize(size = '1280x720') {
+  const [widthText, heightText] = String(size).split('x');
+  const width = Number(widthText);
+  const height = Number(heightText);
+
+  return {
+    width: Number.isFinite(width) && width > 0 ? width : 1280,
+    height: Number.isFinite(height) && height > 0 ? height : 720,
+  };
+}
+
+function normalizeVideoFrameCount(durationSeconds, frameRate = 16) {
+  const safeDuration = Math.min(Math.max(Number(durationSeconds) || 5, 3), 10);
+  const targetFrames = Math.max(Math.ceil(safeDuration * frameRate), 49);
+  const normalizedFrames = Math.ceil((targetFrames - 1) / 8) * 8 + 1;
+
+  return {
+    safeDuration,
+    numFrames: Math.max(normalizedFrames, 49),
+  };
+}
+
+function isDataUrl(value = '') {
+  return /^data:/i.test(String(value).trim());
+}
+
+function isLikelyPublicHttpUrl(value = '') {
+  try {
+    const parsed = new URL(String(value));
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch (error) {
+    return false;
+  }
+}
+
+function canProviderReachUrl(value = '') {
+  if (!isLikelyPublicHttpUrl(value)) return false;
+
+  const url = String(value);
+  return !/localhost|127\.0\.0\.1|0\.0\.0\.0/i.test(url);
+}
+
+async function persistDataUrlMedia(dataUrl, extensionHint = 'png') {
+  const uploadDir = path.join(__dirname, '../uploads');
+  if (!fs.existsSync(uploadDir)) {
+    fs.mkdirSync(uploadDir, { recursive: true });
+  }
+
+  const match = String(dataUrl).match(/^data:(.+?);base64,(.+)$/);
+  if (!match) {
+    throw new Error('不支持的图片数据格式');
+  }
+
+  const mimeType = match[1];
+  const base64Data = match[2];
+  const extensionFromMime = mimeType.split('/')[1]?.split('+')[0] || extensionHint;
+  const fileName = `${Date.now()}_${Math.floor(Math.random() * 10000)}.${extensionFromMime}`;
+  const filePath = path.join(uploadDir, fileName);
+
+  await fs.promises.writeFile(filePath, Buffer.from(base64Data, 'base64'));
+
+  return {
+    fileName,
+    filePath,
+    publicUrl: `${aiConfig.publicAppBaseURL}/uploads/${fileName}`,
+  };
+}
+
+async function resolveVideoReferenceImage(imageUrl) {
+  if (!imageUrl) return '';
+
+  if (isDataUrl(imageUrl)) {
+    const savedMedia = await persistDataUrlMedia(imageUrl, 'png');
+    if (!canProviderReachUrl(savedMedia.publicUrl)) {
+      throw new Error('当前环境无法让视频服务访问本地上传图片，请配置 PUBLIC_APP_BASE_URL 为外网可访问地址后再试');
+    }
+    return savedMedia.publicUrl;
+  }
+
+  if (!canProviderReachUrl(imageUrl)) {
+    throw new Error('参考图地址需要是视频服务可访问的公网 URL，当前地址无法直接用于图生视频');
+  }
+
+  return imageUrl;
+}
+
+function extractVideoStatusPayload(data) {
+  const taskId = data?.id || data?.task_id || data?.data?.id || data?.data?.task_id || null;
+  const status = data?.status || data?.data?.status || 'submitted';
+  const videoUrl =
+    data?.url ||
+    data?.video_url ||
+    data?.videoUrl ||
+    data?.remixed_from_video_id ||
+    data?.file_url ||
+    data?.download_url ||
+    data?.output?.url ||
+    data?.output?.video_url ||
+    data?.output?.videoUrl ||
+    data?.output?.file_url ||
+    data?.output?.download_url ||
+    data?.data?.url ||
+    data?.data?.video_url ||
+    data?.data?.videoUrl ||
+    data?.data?.remixed_from_video_id ||
+    data?.data?.file_url ||
+    data?.data?.download_url ||
+    data?.data?.output?.url ||
+    data?.data?.output?.video_url ||
+    data?.data?.output?.videoUrl ||
+    data?.data?.output?.file_url ||
+    data?.data?.output?.download_url ||
+    null;
+
+  return {
+    taskId,
+    status,
+    videoUrl,
+    progress: Number(data?.progress ?? data?.data?.progress ?? 0) || 0,
+    raw: data,
+  };
+}
+
+function normalizeTags(tags) {
+  if (!tags) return [];
+  if (Array.isArray(tags)) return tags.filter(Boolean);
+  if (typeof tags === 'string') {
+    return tags
+      .split(/[,\n]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+async function persistRemoteMedia(mediaUrl, extensionHint) {
+  const uploadDir = path.join(__dirname, '../uploads');
+  if (!fs.existsSync(uploadDir)) {
+    fs.mkdirSync(uploadDir, { recursive: true });
+  }
+
+  const extension = extensionHint || 'bin';
+  const fileName = `${Date.now()}_${Math.floor(Math.random() * 10000)}.${extension}`;
+  const filePath = path.join(uploadDir, fileName);
+
+  const response = await axios({
+    method: 'GET',
+    url: mediaUrl,
+    responseType: 'stream',
+  });
+
+  await new Promise((resolve, reject) => {
+    const writer = fs.createWriteStream(filePath);
+    response.data.pipe(writer);
+    writer.on('finish', resolve);
+    writer.on('error', reject);
+  });
+
+  return {
+    fileName,
+    filePath,
+    publicUrl: `http://localhost:3000/uploads/${fileName}`,
+  };
+}
+
+async function createVideoTask(payload) {
+  const retriableStatusCodes = new Set([429, 500, 502, 503, 504]);
+  let lastError = null;
+
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      const response = await axios.post(`${aiConfig.baseURL}/videos`, payload, {
+        headers: {
+          Authorization: `Bearer ${aiConfig.apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        timeout: 300000,
+      });
+
+      return extractVideoStatusPayload(response.data);
+    } catch (error) {
+      lastError = error;
+      const status = error?.response?.status;
+      const isRetriable = error?.code === 'ECONNABORTED' || retriableStatusCodes.has(status);
+
+      if (!isRetriable || attempt === 3) {
+        throw error;
+      }
+
+      const backoffMs = attempt * 2000;
+      console.warn(`Video task create attempt ${attempt} failed, retrying in ${backoffMs}ms`, error?.response?.data || error.message);
+      await new Promise((resolve) => setTimeout(resolve, backoffMs));
+    }
+  }
+
+  throw lastError;
+}
+
+async function getVideoTask(taskId) {
+  const response = await axios.get(`${aiConfig.baseURL}/videos/${taskId}`, {
+    headers: {
+      Authorization: `Bearer ${aiConfig.apiKey}`,
+    },
+    timeout: 60000,
+  });
+
+  return extractVideoStatusPayload(response.data);
+}
+
+async function updateKeywordStats(prompt) {
+  const keywords = String(prompt || '')
+    .split(/[,\n，。！？；、\s]+/)
+    .map((item) => item.trim())
+    .filter((item) => item.length > 1);
+
+  for (const keyword of keywords) {
+    const result = await queryAsync(
+      'UPDATE keywords_stats SET usage_count = usage_count + 1 WHERE keyword = ?',
+      [keyword]
+    );
+
+    if ((result?.affectedRows || 0) === 0) {
+      await queryAsync(
+        'INSERT INTO keywords_stats (keyword, usage_count) VALUES (?, ?)',
+        [keyword, 1]
+      ).catch(async (error) => {
+        if (String(error.message || '').includes('UNIQUE')) {
+          await queryAsync(
+            'UPDATE keywords_stats SET usage_count = usage_count + 1 WHERE keyword = ?',
+            [keyword]
+          );
+          return;
+        }
+        throw error;
+      });
+    }
+  }
+}
+
+async function queryChatHistory(question) {
+  const rows = await queryAsync(
+    `
+      SELECT *
+      FROM ai_chat_history
+      WHERE question = ?
+      ORDER BY datetime(created_at) DESC
+      LIMIT 1
+    `,
+    [question]
+  );
+
+  return rows[0] || null;
+}
+
+async function getRecentChatHistory(userId, limit = 5) {
+  const rows = await queryAsync(
+    `
+      SELECT *
+      FROM ai_chat_history
+      WHERE user_id = ?
+      ORDER BY datetime(created_at) DESC
+      LIMIT ?
+    `,
+    [userId, limit * 2]
+  );
+
+  return rows.reverse();
+}
+
+async function saveChatHistory(user, question, answer) {
+  const userId = user.id;
+  const createdAt = new Date().toISOString();
+
+  await queryAsync(
+    `
+      INSERT INTO ai_chat_history
+      (user_id, question, answer, content, role, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `,
+    [userId, question, answer, question, 'user', createdAt]
+  );
+
+  await queryAsync(
+    `
+      INSERT INTO ai_chat_history
+      (user_id, question, answer, content, role, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `,
+    [userId, null, answer, answer, 'assistant', createdAt]
+  );
+}
+
+async function buildChatMessages(userId, question) {
+  const messages = [{ role: 'system', content: '你是一个有帮助的 AI 助手。' }];
+  const recentHistory = await getRecentChatHistory(userId, 5);
+
+  for (const item of recentHistory) {
+    if (item.role === 'user' && item.question) {
+      messages.push({ role: 'user', content: item.question });
+    } else if (item.role === 'assistant' && item.answer) {
+      messages.push({ role: 'assistant', content: item.answer });
+    } else if (item.content) {
+      messages.push({ role: item.role || 'user', content: item.content });
+    }
+  }
+
+  messages.push({ role: 'user', content: question });
+  return messages;
+}
+
 router.get('/ts', async (req, res) => {
   try {
-    // 调用OpenAI API生成图片（原main方法的核心逻辑）
     const response = await openai.images.generate({
-      model: "doubao-seedream-3-0-t2i-250415", // 推理接入点ID
-      prompt: "北欧极简风雪山，晨雾朦胧，8K超写实细节", // 可改为从请求参数获取
-      size: "1024x1024",
-      response_format: "url"
+      model: aiConfig.models.image,
+      prompt: '北欧极简风雪山，晨雾朦胧，8K超写实细节',
+      size: '1024x1024',
     });
 
-    // 提取图片URL
-    const imageUrl = response.data[0].url;
-    console.log("生成的图片URL:", imageUrl);
-
-    // 向客户端返回结果
+    const imageUrls = extractImageUrls(response);
     res.json({
       success: true,
-      message: "图片生成成功",
-      imageUrl: imageUrl
+      message: '图片生成成功',
+      imageUrl: imageUrls[0] || '',
+      images: imageUrls,
     });
-
-  } catch (err) {
-    // 错误处理（API调用失败、网络问题等）
-    console.error("图片生成失败:", err);
-    res.status(500).json({
+  } catch (error) {
+    console.error('Image generation test failed:', error);
+    res.status(error.status || 500).json({
       success: false,
-      message: "图片生成失败",
-      error: err.message || "未知错误"
+      message: '图片生成失败',
+      error: getAiErrorMessage(error),
     });
   }
 });
 
-// 基于图片生成新图片的接口
 router.post('/generate-from-image', async (req, res) => {
+  if (!requireLogin(req, res)) return;
+
   try {
-    const { imageUrl, prompt, size = "1024x1024" } = req.body;
-    
+    const { imageUrl, prompt, size = '1024x1024' } = req.body || {};
+
     if (!imageUrl || !prompt) {
       return res.status(400).json({
         success: false,
-        message: "图片URL和提示词为必填项"
+        message: '参考图和提示词不能为空',
       });
     }
-    
-    // 调用OpenAI API生成图片
+
+    let referenceSummary = null;
+    try {
+      referenceSummary = await analyzeReferenceImage(imageUrl);
+    } catch (analysisError) {
+      console.warn('Reference image analysis failed, fallback to original prompt:', analysisError);
+    }
+
+    const enhancedPrompt = buildReferenceAwarePrompt(prompt, referenceSummary);
+
     const response = await openai.images.generate({
-      model: "doubao-seedream-3-0-t2i-250415",
-      prompt: prompt,
-      size: size,
-      response_format: "url",
-      image: imageUrl // 使用参考图片
+      model: aiConfig.models.image,
+      prompt: enhancedPrompt,
+      size,
+      image: imageUrl,
     });
 
-    // 提取图片URL
-    const generatedImageUrl = response.data[0].url;
-    console.log("生成的图片URL:", generatedImageUrl);
-    
-    // 更新关键词统计
-    updateKeywordStats(prompt);
+    const images = extractImageUrls(response);
+    await updateKeywordStats(prompt);
 
-    // 向客户端返回结果
     res.json({
       success: true,
-      message: "图片生成成功",
-      imageUrl: generatedImageUrl
+      message: '图片生成成功',
+      imageUrl: images[0] || '',
+      images,
+      promptUsed: enhancedPrompt,
+      referenceSummary,
     });
-
-  } catch (err) {
-    // 错误处理
-    console.error("图片生成失败:", err);
-    res.status(500).json({
+  } catch (error) {
+    console.error('Image-to-image generation failed:', error);
+    res.status(error.status || 500).json({
       success: false,
-      message: "图片生成失败",
-      error: err.message || "未知错误"
+      message: '图片生成失败',
+      error: getAiErrorMessage(error),
     });
   }
 });
 
 router.get('/make/:prompt', async (req, res) => {
-    console.log(req.params.prompt);
-    const prompt = req.params.prompt;
-    
-    try { 
-        // 调用API生成图片
-        const response = await openai.images.generate({
-            model: "doubao-seedream-3-0-t2i-250415",
-            prompt: prompt,
-            size: "1024x1024",
-            response_format: "url"
-        });
-
-        // 提取图片URL
-        const imageUrl = response.data[0].url;
-        console.log("生成的图片URL:", imageUrl);
-
-        // 存储到session中
-        req.session.imageUrl = imageUrl;
-        
-        // 返回结果
-        res.json({
-            success: true,
-            message: "图片生成成功",
-            imageUrl: imageUrl
-        });
-    } catch (err) {
-        console.error("图片生成失败:", err);
-        res.status(500).json({
-            success: false,
-            message: "图片生成失败",
-            error: err.message || "未知错误"
-        });
-    }
-});
-
-// 展示图片的路由 - 方法1: 提供HTML页面展示图片
-router.get('/tpshow', (req, res) => {
-    if (req.session && req.session.imageUrl) {
-        // 返回一个简单的HTML页面来展示图片
-        res.send(`
-            <!DOCTYPE html>
-            <html>
-            <head>
-                <title>生成的图片</title>
-                <style>
-                    body { display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; background: #f0f0f0; }
-                    .image-container { padding: 20px; background: white; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
-                    img { max-width: 100%; height: auto; border-radius: 4px; }
-                </style>
-            </head>
-            <body>
-                <div class="image-container">
-                    <img src="${req.session.imageUrl}" alt="生成的图片">
-                </div>
-            </body>
-            </html>
-        `);
-    } else {
-        res.json({ 
-            success: false,
-            message: "没有找到图片URL",
-            imageUrl: '' 
-        });
-    }
-})
-
-// 作品保存接口
-router.post('/save', async (req, res) => {
-    try {
-        // 1. 检查用户是否登录
-        if (!req.session.user) {
-            return res.status(401).json({
-                code: 401,
-                message: '用户未登录，请先登录'
-            });
-        }
-        
-        // 修正：删除多余的id变量定义，或改为正确的赋值方式
-        // const id = req.session.user.id;  // 如果需要使用id变量，请正确定义
-        
-        // 2. 验证请求体数据
-        const { title, imageUrl, createTime, tags, prompt, size, count } = req.body;
-        if (!title || !imageUrl || !prompt) {
-            return res.status(400).json({
-                code: 400,
-                message: '作品信息不完整，标题、图片地址和提示词为必填项'
-            });
-        }
-
-        // 3. 下载并保存图片到本地
-        const fs = require('fs');
-        const path = require('path');
-        const axios = require('axios');
-        
-        // 生成唯一的文件名
-        const fileName = `${Date.now()}_${Math.floor(Math.random() * 10000)}.jpg`;
-        const uploadDir = path.join(__dirname, '../uploads');
-        
-        // 确保上传目录存在
-        if (!fs.existsSync(uploadDir)) {
-            fs.mkdirSync(uploadDir, { recursive: true });
-        }
-        
-        const filePath = path.join(uploadDir, fileName);
-        
-        try {
-            // 下载图片
-            const response = await axios({
-                method: 'GET',
-                url: imageUrl,
-                responseType: 'stream'
-            });
-            
-            // 保存图片到本地
-            const writer = fs.createWriteStream(filePath);
-            response.data.pipe(writer);
-            
-            // 等待图片保存完成
-            await new Promise((resolve, reject) => {
-                writer.on('finish', resolve);
-                writer.on('error', reject);
-            });
-            
-            console.log('图片保存成功:', filePath);
-        } catch (downloadError) {
-            console.error('图片下载失败:', downloadError);
-            return res.status(500).json({
-                code: 500,
-                message: '图片下载失败',
-            });
-        }
-
-        // 4. 准备保存的数据
-        const authorId = req.session.user.id;
-        const workData = {
-            title,
-            imageUrl: `http://localhost:3000/uploads/${fileName}`, // 保存绝对路径到数据库
-            createdAt: createTime || new Date(),
-            tags: tags ? JSON.stringify(tags) : '[]', // 数组转JSON字符串存储
-            prompt,
-            size: size || '512x512',
-            count: count || 1,
-            authorId,
-            isPublic: 0 // 默认不公开
-        };
-
-        // 5. 编写SQL插入语句
-        const sql = `
-            INSERT INTO works 
-            (title, image_url, tags, prompt, author, is_public, created_at) 
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        `;
-
-        // 6. 执行SQL语句
-        conn.query(
-            sql,
-            [
-                workData.title,
-                workData.imageUrl,         // 使用本地保存的图片路径
-                workData.tags,             // 修复2：添加逗号分隔参数
-                workData.prompt,
-                workData.authorId,
-                workData.isPublic,         // 添加是否公开字段
-                workData.createdAt         // 添加创建时间字段
-            ],
-            (error, results) => {
-                if (error) {
-                    console.error('数据库插入失败:', error);
-                    // 如果数据库插入失败，删除已保存的图片文件
-                    if (fs.existsSync(filePath)) {
-                        fs.unlinkSync(filePath);
-                    }
-                    return res.status(500).json({
-                        code: 500,
-                        message: '保存作品到数据库失败',
-                    });
-                }
-
-                // 7. 更新关键词统计
-                updateKeywordStats(prompt);
-
-                // 8. 插入成功，返回结果
-                res.status(200).json({
-                    code: 200,
-                    message: '作品保存成功',
-                    data: {
-                        workId: results.insertId, // 使用数据库自动生成的ID
-                        ...workData,
-                        tags: JSON.parse(workData.tags) // 转回数组格式返回
-                    }
-                });
-            }
-        );
-
-    } catch (error) {
-        console.error('作品保存流程错误:', error);
-        res.status(500).json({
-            code: 500,
-            message: '服务器内部错误，保存作品失败',
-        });
-    }
-});
-    
-    
-// AI交流
-
-
-// 聊天测试路由
-router.get('/chat/test', async (req, res) => {
   try {
-    // 非流式请求
-    console.log('----- 标准请求 -----');
-    
-    // 获取用户最近的聊天历史
-    let messages = [{ role: 'system', content: '你是人工智能助手' }];
-    
-    if (req.session.user) {
-      const history = await getRecentChatHistory(req.session.user.id, 5); // 获取最近5条记录
-      messages = messages.concat(history.map(item => ({
-        role: item.role || (item.question ? 'user' : 'assistant'),
-        content: item.question || item.answer
-      })));
+    const prompt = decodeURIComponent(req.params.prompt || '');
+    if (!prompt.trim()) {
+      return res.status(400).json({
+        success: false,
+        message: '提示词不能为空',
+      });
     }
-    
-    // 添加当前问题
-    messages.push({ role: 'user', content: '常见的十字花科植物有哪些？' });
-    
-    const completion = await openai.chat.completions.create({
-      messages: messages,
-      model: 'deepseek-r1-250528',
+
+    const response = await openai.images.generate({
+      model: aiConfig.models.image,
+      prompt,
+      size: '1024x1024',
     });
 
-    console.log(completion.choices[0]?.message?.content);
-    res.json({ 
-      success: true, 
-      response: completion.choices[0]?.message?.content 
-    });
+    const images = extractImageUrls(response);
+    req.session.imageUrl = images[0] || '';
+    await updateKeywordStats(prompt);
 
+    res.json({
+      success: true,
+      message: '图片生成成功',
+      imageUrl: images[0] || '',
+      images,
+    });
   } catch (error) {
-    console.error('请求出错:', error);
-    res.status(500).json({ 
-      success: false, 
-      error: error.message 
+    console.error('Text-to-image generation failed:', error);
+    res.status(error.status || 500).json({
+      success: false,
+      message: '图片生成失败',
+      error: getAiErrorMessage(error),
     });
   }
 });
-// 实例
-// 聊天测试路由
-router.get('/chat/query/:question', async (req, res) => {
+
+router.get('/tpshow', (req, res) => {
+  if (!req.session?.imageUrl) {
+    return res.json({
+      success: false,
+      message: '没有可展示的图片',
+      imageUrl: '',
+    });
+  }
+
+  res.send(`
+    <!DOCTYPE html>
+    <html lang="zh-CN">
+      <head>
+        <meta charset="UTF-8" />
+        <title>生成结果</title>
+        <style>
+          body {
+            margin: 0;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: #111827;
+            color: #fff;
+            font-family: Arial, sans-serif;
+          }
+          .image-container {
+            max-width: 90vw;
+            padding: 24px;
+            background: rgba(255, 255, 255, 0.06);
+            border-radius: 20px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+          }
+          img {
+            display: block;
+            max-width: 100%;
+            border-radius: 16px;
+          }
+        </style>
+      </head>
+      <body>
+        <div class="image-container">
+          <img src="${req.session.imageUrl}" alt="生成图片" />
+        </div>
+      </body>
+    </html>
+  `);
+});
+
+router.get('/download-media', async (req, res) => {
   try {
-    // 检查用户登录状态
-    if (!req.session.user) {
-      return res.status(401).json({ 
-        success: false, 
-        message: '用户未登录，请先登录' 
+    const mediaUrl = String(req.query.url || '');
+    const fileName = String(req.query.fileName || 'media');
+
+    if (!mediaUrl || !isLikelyPublicHttpUrl(mediaUrl)) {
+      return res.status(400).json({
+        success: false,
+        message: '无效的下载地址',
       });
     }
 
-    // 从URL参数获取问题
-    const question = decodeURIComponent(req.params.question);
-    console.log('接收的问题:', question);
+    const response = await axios.get(mediaUrl, {
+      responseType: 'stream',
+      timeout: 300000,
+      headers: {
+        'User-Agent': 'lightweight-ai-pioneer/1.0',
+      },
+    });
 
-    // 特殊问题处理："我是谁"直接返回用户名
-    if (question.trim() === '我是谁') {
-      const answer = req.session.user.username;
-      // 插入数据库
-      await saveChatHistory(
-        req.session.user,
-        question,
-        answer
+    const contentType = response.headers['content-type'] || 'application/octet-stream';
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(fileName)}"`);
+    response.data.pipe(res);
+  } catch (error) {
+    console.error('Media download proxy failed:', error.response?.data || error);
+    res.status(error.response?.status || 500).json({
+      success: false,
+      message: '下载资源失败',
+      error: getAiErrorMessage(error),
+    });
+  }
+});
+
+router.post('/save', async (req, res) => {
+  if (!requireLogin(req, res)) return;
+
+  try {
+    const {
+      title,
+      description = '',
+      imageUrl = '',
+      videoUrl = '',
+      mediaType = 'image',
+      createTime,
+      tags = [],
+      prompt,
+      isPublic = 0,
+    } = req.body || {};
+
+    const normalizedMediaType = mediaType === 'video' ? 'video' : 'image';
+    const mediaUrl = normalizedMediaType === 'video' ? videoUrl : imageUrl;
+
+    if (!title || !prompt || !mediaUrl) {
+      return res.status(400).json({
+        code: 400,
+        success: false,
+        message: '标题、提示词和媒体地址不能为空',
+      });
+    }
+
+    let savedMedia = null;
+
+    try {
+      savedMedia = await persistRemoteMedia(
+        mediaUrl,
+        normalizedMediaType === 'video' ? 'mp4' : 'jpg'
       );
-      req.session.chat = answer;
-      return res.json({ 
-        success: true, 
-        response: answer 
+    } catch (error) {
+      console.error('Failed to persist generated media:', error);
+      return res.status(500).json({
+        code: 500,
+        success: false,
+        message: normalizedMediaType === 'video' ? '视频保存失败' : '图片保存失败',
       });
     }
 
-    // 查询历史记录
-    const history = await queryChatHistory(question);
-    
-    if (history) {
-      // 有历史记录，直接返回
-      req.session.chat = history.answer;
-      return res.json({ 
-        success: true, 
-        response: history.answer 
-      });
+    const createdAt = createTime || new Date().toISOString();
+    const serializedTags = JSON.stringify(normalizeTags(tags));
+
+    const result = await queryAsync(
+      `
+        INSERT INTO works
+        (
+          title,
+          description,
+          image_url,
+          video_url,
+          media_type,
+          tags,
+          prompt,
+          author,
+          is_public,
+          created_at,
+          updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      [
+        title,
+        description,
+        normalizedMediaType === 'image' ? savedMedia.publicUrl : null,
+        normalizedMediaType === 'video' ? savedMedia.publicUrl : null,
+        normalizedMediaType,
+        serializedTags,
+        prompt,
+        req.session.user.id,
+        Number(isPublic) ? 1 : 0,
+        createdAt,
+        createdAt,
+      ]
+    );
+
+    await updateKeywordStats(prompt);
+
+    res.status(200).json({
+      code: 200,
+      success: true,
+      message: '作品保存成功',
+      data: {
+        workId: result.insertId,
+        title,
+        description,
+        image_url: normalizedMediaType === 'image' ? savedMedia.publicUrl : null,
+        video_url: normalizedMediaType === 'video' ? savedMedia.publicUrl : null,
+        media_type: normalizedMediaType,
+        tags: JSON.parse(serializedTags),
+        prompt,
+        author: req.session.user.id,
+        is_public: Number(isPublic) ? 1 : 0,
+        created_at: createdAt,
+      },
+    });
+  } catch (error) {
+    console.error('Failed to save work:', error);
+    res.status(500).json({
+      code: 500,
+      success: false,
+      message: '保存作品失败',
+      error: error.message,
+    });
+  }
+});
+
+router.get('/chat/test', async (req, res) => {
+  try {
+    const messages = [{ role: 'system', content: '你是一个有帮助的 AI 助手。' }];
+
+    if (req.session.user) {
+      const history = await getRecentChatHistory(req.session.user.id, 5);
+      for (const item of history) {
+        if (item.role === 'user' && item.question) {
+          messages.push({ role: 'user', content: item.question });
+        } else if (item.role === 'assistant' && item.answer) {
+          messages.push({ role: 'assistant', content: item.answer });
+        }
+      }
     }
 
-    // 构建带有上下文的对话历史
-    let messages = [{ role: 'system', content: '你是人工智能助手' }];
-    
-    // 获取用户最近的聊天历史
-    const recentHistory = await getRecentChatHistory(req.session.user.id, 5);
-    messages = messages.concat(recentHistory.map(item => ({
-      role: item.question ? 'user' : 'assistant',
-      content: item.question || item.answer
-    })));
-    
-    // 添加当前问题
-    messages.push({ role: 'user', content: question });
+    messages.push({ role: 'user', content: '常见的十字花科植物有哪些？' });
 
-    // 无历史记录，调用AI模型
     const completion = await openai.chat.completions.create({
-      messages: messages,
-      model: 'deepseek-r1-250528',
+      messages,
+      model: aiConfig.models.chat,
+    });
+
+    res.json({
+      success: true,
+      response: completion.choices[0]?.message?.content || '',
+    });
+  } catch (error) {
+    console.error('Chat test failed:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message,
+    });
+  }
+});
+
+router.get('/chat/query/:question', async (req, res) => {
+  if (!requireLogin(req, res)) return;
+
+  try {
+    const question = decodeURIComponent(req.params.question || '').trim();
+    if (!question) {
+      return res.status(400).json({
+        success: false,
+        message: '问题不能为空',
+      });
+    }
+
+    if (question === '我是谁？' || question === '我是谁') {
+      const answer = req.session.user.username;
+      await saveChatHistory(req.session.user, question, answer);
+      req.session.chat = answer;
+
+      return res.json({
+        success: true,
+        response: answer,
+      });
+    }
+
+    const history = await queryChatHistory(question);
+    if (history?.answer) {
+      req.session.chat = history.answer;
+      return res.json({
+        success: true,
+        response: history.answer,
+      });
+    }
+
+    const messages = await buildChatMessages(req.session.user.id, question);
+    const completion = await openai.chat.completions.create({
+      messages,
+      model: aiConfig.models.chat,
     });
 
     const answer = completion.choices[0]?.message?.content || '';
-    console.log('AI回答:', answer);
-
-    // 保存到数据库
-    await saveChatHistory(
-      req.session.user,
-      question,
-      answer
-    );
-
-    // 保存到session
+    await saveChatHistory(req.session.user, question, answer);
     req.session.chat = answer;
-    res.json({ 
-      success: true, 
-      response: answer 
+
+    res.json({
+      success: true,
+      response: answer,
     });
   } catch (error) {
-    console.error('请求出错:', error);
-    res.status(500).json({ 
-      success: false, 
-      error: error.message 
+    console.error('Chat query failed:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message,
     });
   }
 });
 
-// 流式请求路由
 router.get('/chat/stream/:question', async (req, res) => {
+  if (!requireLogin(req, res)) return;
+
   try {
-    // 检查用户登录状态
-    if (!req.session.user) {
-      return res.status(401).json({ 
-        success: false, 
-        message: '用户未登录，请先登录' 
+    const question = decodeURIComponent(req.params.question || '').trim();
+    if (!question) {
+      return res.status(400).json({
+        success: false,
+        message: '问题不能为空',
       });
     }
 
-    // 从URL参数获取问题
-    const question = decodeURIComponent(req.params.question);
-    console.log('接收的流式问题:', question);
-
-    // 特殊问题处理："我是谁"直接返回用户名
-    if (question.trim() === '我是谁？') {
-      const answer = req.session.user.username;
-      // 插入数据库
-      await saveChatHistory(
-        req.session.user,
-        question,
-        answer
-      );
-      
-      // 流式返回结果
-      res.setHeader('Content-Type', 'text/event-stream');
-      res.setHeader('Cache-Control', 'no-cache');
-      res.setHeader('Connection', 'keep-alive');
-      
-      res.write(`data: ${JSON.stringify({ content: answer })}\n\n`);
-      res.write('data: [DONE]\n\n');
-      return res.end();
-    }
-
-    // 查询历史记录
-    const history = await queryChatHistory(question);
-    
-    if (history) {
-      // 有历史记录，流式返回
-      res.setHeader('Content-Type', 'text/event-stream');
-      res.setHeader('Cache-Control', 'no-cache');
-      res.setHeader('Connection', 'keep-alive');
-      
-      res.write(`data: ${JSON.stringify({ content: history.answer })}\n\n`);
-      res.write('data: [DONE]\n\n');
-      return res.end();
-    }
-
-    // 构建带有上下文的对话历史
-    let messages = [{ role: 'system', content: '你是人工智能助手' }];
-    
-    // 获取用户最近的聊天历史
-    const recentHistory = await getRecentChatHistory(req.session.user.id, 5);
-    messages = messages.concat(recentHistory.map(item => ({
-      role: item.question ? 'user' : 'assistant',
-      content: item.question || item.answer
-    })));
-    
-    // 添加当前问题
-    messages.push({ role: 'user', content: question });
-
-    // 无历史记录，调用流式AI模型
-    const stream = await openai.chat.completions.create({
-      messages: messages,
-      model: 'deepseek-r1-250528',
-      stream: true,
-    });
-
-    // 用于拼接完整回答
-    let fullAnswer = '';
-
-    // 设置响应头以支持流式输出
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
 
-    // 流式返回数据
-    for await (const part of stream) {
-      const content = part.choices[0]?.delta?.content || '';
-      if (content) {
-        fullAnswer += content;
-        process.stdout.write(content);
-        res.write(`data: ${JSON.stringify({ content })}\n\n`);
-      }
-    }
-    
-    process.stdout.write('\n');
-    res.write('data: [DONE]\n\n');
-    res.end();
-    
-    // 保存完整回答到数据库
-    await saveChatHistory(
-      req.session.user,
-      question,
-      fullAnswer
-    );
-    
-    // 保存到session
-    req.session.chat = fullAnswer;
-  } catch (error) {
-    console.error('流式请求出错:', error);
-    res.status(500).json({ 
-      success: false, 
-      error: error.message 
-    });
-  }
-});
-
-// 获取回答的路由
-router.get('/answer', (req, res) => {
-  if (req.session && req.session.chat) {
-    res.json({ 
-      success: true,
-      response: req.session.chat 
-    });
-  } else {
-    res.json({ 
-      success: false,
-      response: '' 
-    });
-  }
-});
-
-// 获取热门关键词统计
-router.get('/keywords/stats', (req, res) => {
-  const limit = parseInt(req.query.limit) || 20;
-  
-  const sql = `
-    SELECT keyword, usage_count 
-    FROM keywords_stats 
-    ORDER BY usage_count DESC 
-    LIMIT ?
-  `;
-  
-  conn.query(sql, [limit], (err, data) => {
-    if (err) {
-      console.error('获取关键词统计失败：', err);
-      return res.status(500).json({ 
-        success: false, 
-        message: '服务器内部错误' 
-      });
-    }
-    
-    res.json({ 
-      success: true, 
-      data 
-    });
-  });
-});
-
-// 获取协同过滤推荐
-router.get('/recommendations', async (req, res) => {
-  try {
-    // 检查用户是否登录
-    if (!req.session.user) {
-      // 未登录用户返回热门作品
-      const sql = `
-        SELECT * FROM works 
-        WHERE is_public = 1 
-        ORDER BY likes DESC, views DESC 
-        LIMIT 20
-      `;
-      
-      conn.query(sql, (err, data) => {
-        if (err) {
-          console.error('获取推荐作品失败：', err);
-          return res.status(500).json({ 
-            success: false, 
-            message: '服务器内部错误' 
-          });
-        }
-        
-        res.json({ 
-          success: true, 
-          data,
-          message: '基于热度的推荐'
-        });
-      });
-      
+    if (question === '我是谁？' || question === '我是谁') {
+      const answer = req.session.user.username;
+      await saveChatHistory(req.session.user, question, answer);
+      req.session.chat = answer;
+      res.write(`data: ${JSON.stringify({ content: answer })}\n\n`);
+      res.write('data: [DONE]\n\n');
+      res.end();
       return;
     }
-    
-    // 登录用户实现协同过滤推荐
-    const userId = req.session.user.id;
-    
-    // 获取用户的历史行为（点赞、下载、浏览的作品）
-    const userBehaviorSql = `
-      SELECT w.id, w.tags, w.likes, w.views, w.downloads
-      FROM works w
-      LEFT JOIN (
-        SELECT work_id, COUNT(*) as view_count FROM work_views WHERE user_id = ? GROUP BY work_id
-      ) views ON w.id = views.work_id
-      WHERE w.author = ? OR views.view_count > 0 OR w.likes > 0
-    `;
-    
-    conn.query(userBehaviorSql, [userId, userId], async (err, userData) => {
-      if (err) {
-        console.error('获取用户行为数据失败：', err);
-        return res.status(500).json({ 
-          success: false, 
-          message: '服务器内部错误' 
-        });
-      }
-      
-      // 获取所有公开作品
-      const allWorksSql = `SELECT id, tags, likes, views, downloads FROM works WHERE is_public = 1`;
-      conn.query(allWorksSql, async (err, allWorksData) => {
-        if (err) {
-          console.error('获取所有作品数据失败：', err);
-          return res.status(500).json({ 
-            success: false, 
-            message: '服务器内部错误' 
-          });
-        }
-        
-        // 简单的协同过滤算法实现
-        const recommendations = await calculateCollaborativeFiltering(userData, allWorksData, userId);
-        
-        res.json({ 
-          success: true, 
-          data: recommendations,
-          message: '基于协同过滤的个性化推荐'
-        });
+
+    const history = await queryChatHistory(question);
+    if (history?.answer) {
+      res.write(`data: ${JSON.stringify({ content: history.answer })}\n\n`);
+      res.write('data: [DONE]\n\n');
+      res.end();
+      req.session.chat = history.answer;
+      return;
+    }
+
+    const messages = await buildChatMessages(req.session.user.id, question);
+    const stream = await openai.chat.completions.create({
+      messages,
+      model: aiConfig.models.chat,
+      stream: true,
+    });
+
+    let fullAnswer = '';
+
+    for await (const part of stream) {
+      const content = part.choices[0]?.delta?.content || '';
+      if (!content) continue;
+      fullAnswer += content;
+      res.write(`data: ${JSON.stringify({ content })}\n\n`);
+    }
+
+    res.write('data: [DONE]\n\n');
+    res.end();
+
+    await saveChatHistory(req.session.user, question, fullAnswer);
+    req.session.chat = fullAnswer;
+  } catch (error) {
+    console.error('Streaming chat failed:', error);
+    if (!res.headersSent) {
+      res.status(500).json({
+        success: false,
+        error: error.message,
       });
+      return;
+    }
+
+    res.write(`data: ${JSON.stringify({ error: error.message })}\n\n`);
+    res.end();
+  }
+});
+
+router.get('/answer', (req, res) => {
+  res.json({
+    success: Boolean(req.session?.chat),
+    response: req.session?.chat || '',
+  });
+});
+
+router.get('/keywords/stats', async (req, res) => {
+  try {
+    const limit = Math.max(1, Math.min(Number(req.query.limit) || 20, 100));
+    const data = await queryAsync(
+      `
+        SELECT keyword, usage_count
+        FROM keywords_stats
+        ORDER BY usage_count DESC, keyword ASC
+        LIMIT ?
+      `,
+      [limit]
+    );
+
+    res.json({
+      success: true,
+      data,
     });
   } catch (error) {
-    console.error('推荐系统错误:', error);
-    res.status(500).json({ 
-      success: false, 
-      message: '推荐系统错误' 
+    console.error('Failed to fetch keyword stats:', error);
+    res.status(500).json({
+      success: false,
+      message: '获取关键词统计失败',
     });
   }
 });
 
-// 协同过滤算法实现
-async function calculateCollaborativeFiltering(userData, allWorksData, userId) {
-  // 简化的协同过滤算法
-  // 1. 基于用户行为计算相似度
-  // 2. 推荐相似用户喜欢的作品
-  
-  // 提取用户偏好标签
-  const userTags = {};
-  userData.forEach(work => {
-    if (work.tags) {
-      try {
-        const tags = JSON.parse(work.tags);
-        tags.forEach(tag => {
-          userTags[tag] = (userTags[tag] || 0) + 1;
-        });
-      } catch (e) {
-        // 处理标签解析错误
-        const tag = work.tags;
-        userTags[tag] = (userTags[tag] || 0) + 1;
-      }
-    }
-  });
-  
-  // 计算作品得分
-  const scoredWorks = allWorksData.map(work => {
-    let score = 0;
-    
-    // 基于标签匹配度评分
-    if (work.tags) {
-      try {
-        const tags = JSON.parse(work.tags);
-        tags.forEach(tag => {
-          if (userTags[tag]) {
-            score += userTags[tag];
-          }
-        });
-      } catch (e) {
-        // 处理标签解析错误
-        const tag = work.tags;
-        if (userTags[tag]) {
-          score += userTags[tag];
-        }
-      }
-    }
-    
-    // 基于受欢迎程度评分
-    score += (work.likes || 0) * 0.1;
-    score += (work.views || 0) * 0.05;
-    score += (work.downloads || 0) * 0.2;
-    
-    return {
-      ...work,
-      score
-    };
-  });
-  
-  // 按得分排序并返回前20个推荐
-  return scoredWorks
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 20)
-    .map(work => ({
-      id: work.id,
-      score: work.score
-    }));
-}
-
-// 获取聊天历史的路由
-router.get('/history', (req, res) => {
+router.get('/recommendations', async (req, res) => {
   try {
     if (!req.session.user) {
-      return res.status(401).json({ 
-        success: false, 
-        message: '用户未登录，请先登录' 
+      const data = await queryAsync(
+        `
+          SELECT id, title, image_url, video_url, media_type, tags, likes, views, downloads
+          FROM works
+          WHERE is_public = 1
+          ORDER BY likes DESC, views DESC, downloads DESC
+          LIMIT 20
+        `
+      );
+
+      return res.json({
+        success: true,
+        data,
+        message: '基于热度的推荐结果',
       });
     }
 
-    // 使用用户ID查询历史记录
     const userId = req.session.user.id;
-    
-    // 查询该用户的历史记录
-    const sql = 'SELECT * FROM ai_chat_history WHERE user_id = ? ORDER BY created_at DESC';
-    conn.query(sql, [userId], (err, data) => {
-      if (err) {
-        console.error('获取历史记录失败：', err);
-        return res.status(500).json({ 
-          success: false, 
-          message: '服务器内部错误' 
-        });
+    const [userData, allWorksData] = await Promise.all([
+      queryAsync(
+        `
+          SELECT w.id, w.tags, w.likes, w.views, w.downloads
+          FROM works w
+          LEFT JOIN (
+            SELECT work_id, COUNT(*) AS view_count
+            FROM work_views
+            WHERE user_id = ?
+            GROUP BY work_id
+          ) views ON w.id = views.work_id
+          WHERE w.author = ? OR COALESCE(views.view_count, 0) > 0 OR w.likes > 0
+        `,
+        [userId, userId]
+      ),
+      queryAsync(
+        `
+          SELECT id, title, image_url, video_url, media_type, tags, likes, views, downloads
+          FROM works
+          WHERE is_public = 1
+        `
+      ),
+    ]);
+
+    const tagWeights = {};
+
+    for (const work of userData) {
+      let tags = [];
+      try {
+        tags = Array.isArray(work.tags) ? work.tags : JSON.parse(work.tags || '[]');
+      } catch (error) {
+        tags = normalizeTags(work.tags);
       }
-      
-      // 格式化数据以适应前端显示
-      const formattedData = data.map(item => ({
-        id: item.id,
-        role: item.role,
-        content: item.content || item.question || item.answer,
-        created_at: item.created_at
-      }));
-      
-      res.json({ 
-        success: true, 
-        data: formattedData 
-      });
+
+      for (const tag of tags) {
+        tagWeights[tag] = (tagWeights[tag] || 0) + 1;
+      }
+    }
+
+    const recommendations = allWorksData
+      .map((work) => {
+        let workTags = [];
+        try {
+          workTags = Array.isArray(work.tags) ? work.tags : JSON.parse(work.tags || '[]');
+        } catch (error) {
+          workTags = normalizeTags(work.tags);
+        }
+
+        let score = 0;
+        for (const tag of workTags) {
+          score += tagWeights[tag] || 0;
+        }
+        score += (work.likes || 0) * 0.1;
+        score += (work.views || 0) * 0.05;
+        score += (work.downloads || 0) * 0.2;
+
+        return {
+          ...work,
+          score,
+        };
+      })
+      .sort((left, right) => right.score - left.score)
+      .slice(0, 20);
+
+    res.json({
+      success: true,
+      data: recommendations,
+      message: '个性化推荐结果',
     });
   } catch (error) {
-    console.error('历史记录查询错误:', error);
-    res.status(500).json({ 
-      success: false, 
-      message: '服务器内部错误' 
+    console.error('Recommendation query failed:', error);
+    res.status(500).json({
+      success: false,
+      message: '获取推荐失败',
     });
   }
 });
 
-// 封装：查询聊天历史
-function queryChatHistory(question) {
-  return new Promise((resolve, reject) => {
-    const sql = 'SELECT * FROM ai_chat_history WHERE question = ? LIMIT 1';
-    conn.query(sql, [question], (err, data) => {
-      if (err) {
-        console.error('查询历史记录错误：', err);
-        return reject(err);
-      }
-      // 存在记录返回第一条，否则返回null
-      resolve(data.length > 0 ? data[0] : null);
-    });
-  });
-}
+router.get('/history', async (req, res) => {
+  if (!requireLogin(req, res)) return;
 
-// 封装：获取用户最近的聊天历史
-function getRecentChatHistory(userId, limit = 5) {
-  return new Promise((resolve, reject) => {
-    const sql = `
-      SELECT * FROM ai_chat_history 
-      WHERE user_id = ? 
-      ORDER BY created_at DESC 
-      LIMIT ?
-    `;
-    conn.query(sql, [userId, limit * 2], (err, data) => {
-      if (err) {
-        console.error('查询聊天历史错误：', err);
-        return reject(err);
-      }
-      // 按时间顺序排列
-      resolve(data.reverse());
-    });
-  });
-}
-
-// 封装：保存聊天历史
-function saveChatHistory(user, question, answer) {
-  return new Promise((resolve, reject) => {
-    const userId = user.id; // 现在直接使用用户ID
-    const createdAt = new Date();
-    
-    const sql = `
-      INSERT INTO ai_chat_history 
-      (user_id, question, answer, content, role, created_at) 
-      VALUES (?, ?, ?, ?, ?, ?)
-    `;
-    
-    conn.query(
-      sql,
-      [userId, question, answer, question, 'user', createdAt],
-      (err, results) => {
-        if (err) {
-          console.error('保存聊天记录错误：', err);
-          return reject(err);
-        }
-        
-        // 保存AI的回答
-        conn.query(
-          sql,
-          [userId, null, answer, answer, 'assistant', createdAt],
-          (err, results) => {
-            if (err) {
-              console.error('保存AI回答错误：', err);
-              return reject(err);
-            }
-            resolve(results);
-          }
-        );
-      }
+  try {
+    const data = await queryAsync(
+      `
+        SELECT *
+        FROM ai_chat_history
+        WHERE user_id = ?
+        ORDER BY datetime(created_at) DESC
+      `,
+      [req.session.user.id]
     );
-  });
-}
 
-// 封装：更新关键词统计
-function updateKeywordStats(prompt) {
-  // 提取关键词（简单实现，实际应用中可以使用NLP技术）
-  const keywords = prompt.split(/[,，\s]+/).filter(word => word.length > 1);
-  
-  // 为每个关键词更新统计
-  keywords.forEach(keyword => {
-    const sql = `
-      INSERT INTO keywords_stats (keyword, usage_count) 
-      VALUES (?, 1) 
-      ON DUPLICATE KEY UPDATE usage_count = usage_count + 1
-    `;
-    
-    conn.query(sql, [keyword], (err, results) => {
-      if (err) {
-        console.error('更新关键词统计错误：', err);
-      }
+    res.json({
+      success: true,
+      data: data.map((item) => ({
+        id: item.id,
+        role: item.role,
+        question: item.question,
+        answer: item.answer,
+        content: item.content || item.question || item.answer,
+        created_at: item.created_at,
+        create_time: item.created_at,
+      })),
     });
-  });
-}
+  } catch (error) {
+    console.error('Failed to fetch chat history:', error);
+    res.status(500).json({
+      success: false,
+      message: '获取聊天历史失败',
+    });
+  }
+});
+
+router.post('/generate-video', async (req, res) => {
+  if (!requireLogin(req, res)) return;
+
+  try {
+    const {
+      prompt,
+      size = '1280x720',
+      duration = 5,
+      imageUrl = '',
+    } = req.body || {};
+
+    if (!prompt) {
+      return res.status(400).json({
+        success: false,
+        message: '提示词不能为空',
+      });
+    }
+
+    const { width, height } = parseVideoSize(size);
+    const frameRate = 16;
+    const { safeDuration, numFrames } = normalizeVideoFrameCount(duration, frameRate);
+    let resolvedImageUrl = '';
+    let referenceSummary = null;
+    let promptToUse = prompt;
+    let usedReferenceFallback = false;
+
+    if (imageUrl) {
+      try {
+        resolvedImageUrl = await resolveVideoReferenceImage(imageUrl);
+      } catch (referenceError) {
+        console.warn('Video reference image is not directly reachable, fallback to prompt enhancement:', referenceError.message);
+        referenceSummary = await analyzeReferenceImage(imageUrl).catch((analysisError) => {
+          console.warn('Video reference analysis failed:', analysisError);
+          return null;
+        });
+        promptToUse = buildReferenceAwareVideoPrompt(prompt, referenceSummary);
+        usedReferenceFallback = true;
+      }
+    }
+
+    const payload = {
+      model: aiConfig.models.video,
+      prompt: promptToUse,
+      width,
+      height,
+      seconds: String(safeDuration),
+      frame_rate: frameRate,
+      num_frames: numFrames,
+    };
+
+    if (resolvedImageUrl) {
+      payload.image = resolvedImageUrl;
+    }
+
+    const task = await createVideoTask(payload);
+    await updateKeywordStats(prompt);
+
+    res.json({
+      success: true,
+      message: imageUrl ? '图生视频任务已提交' : '文生视频任务已提交',
+      taskId: task.taskId,
+      status: task.status,
+      videoUrl: task.videoUrl,
+      duration: safeDuration,
+      numFrames,
+      data: task.raw,
+    });
+  } catch (error) {
+    console.error('Video generation failed:', error.response?.data || error);
+    res.status(error.response?.status || 500).json({
+      success: false,
+      message: '视频生成失败',
+      error: getAiErrorMessage(error),
+    });
+  }
+});
+
+router.get('/generate-video/:taskId', async (req, res) => {
+  if (!requireLogin(req, res)) return;
+
+  try {
+    const { taskId } = req.params;
+    if (!taskId) {
+      return res.status(400).json({
+        success: false,
+        message: '缺少任务 ID',
+      });
+    }
+
+    const task = await getVideoTask(taskId);
+
+    res.json({
+      success: true,
+      taskId: task.taskId || taskId,
+      status: task.status,
+      videoUrl: task.videoUrl,
+      progress: task.progress,
+      data: task.raw,
+    });
+  } catch (error) {
+    console.error('Video task query failed:', error.response?.data || error);
+    res.status(error.response?.status || 500).json({
+      success: false,
+      message: '查询视频任务失败',
+      error: getAiErrorMessage(error),
+    });
+  }
+});
 
 module.exports = router;

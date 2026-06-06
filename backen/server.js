@@ -1,13 +1,15 @@
+require('dotenv').config();
 const express = require('express');
 const path = require('path');
 const cors = require('cors');
 const cookieParser = require('cookie-parser');
 const session = require('express-session');
-const apiRouter = require('./routes/index.js');
-const imageRouter = require('./routes/image.js')
+const apiRouter = require('./router/index.js');
+const imageRouter = require('./router/image.js')
   
 const app = express();
 const PORT = 3000;
+const MAX_REQUEST_BODY_SIZE = '20mb';
 
 // 中间件
 app.use(cors({
@@ -16,7 +18,8 @@ app.use(cors({
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'], // 允许的请求方法
   allowedHeaders: ['Content-Type', 'X-Requested-With']
 }));
-app.use(express.json());
+app.use(express.json({ limit: MAX_REQUEST_BODY_SIZE }));
+app.use(express.urlencoded({ extended: true, limit: MAX_REQUEST_BODY_SIZE }));
 app.use(cookieParser());
 app.use(session({
   secret: 'simple-auth-secret', // 用于签名session ID的密钥
@@ -38,6 +41,25 @@ app.use('/api',apiRouter);
 app.use('/ai',imageRouter);
 // 添加上传文件的静态服务
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+
+app.use((err, req, res, next) => {
+  if (err?.type === 'entity.too.large') {
+    return res.status(413).json({
+      success: false,
+      message: '上传内容过大，请压缩图片后重试'
+    });
+  }
+
+  if (err) {
+    console.error('Unhandled server error:', err);
+    return res.status(err.status || 500).json({
+      success: false,
+      message: '服务器处理请求时出错'
+    });
+  }
+
+  next();
+});
 
 
 // 登出API
