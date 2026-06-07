@@ -1,280 +1,247 @@
 <template>
   <div class="ai-chat-container">
-    <!-- 顶部导航 -->
-    <el-card class="chat-header">
-      <div class="header-content">
-        <el-button 
-          size="small" 
-          @click="toggleSidebar"
-          class="sidebar-toggle-btn"
-        >
-          菜单
-        </el-button>
-        <h1>AI 助手</h1>
-        <el-select 
-          v-model="selectedModelValue" 
-          placeholder="选择模型" 
+    <header class="chat-header">
+      <div class="header-left">
+        <button class="mobile-menu-btn" @click="$emit('toggle-sidebar')" aria-label="打开菜单">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="3" y1="6" x2="21" y2="6" />
+            <line x1="3" y1="12" x2="21" y2="12" />
+            <line x1="3" y1="18" x2="21" y2="18" />
+          </svg>
+        </button>
+        <div class="header-title-group">
+          <h1>AI 助手</h1>
+          <span class="model-badge">{{ selectedModelLabel }}</span>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <el-select
+          v-model="selectedModelValue"
+          placeholder="选择模型"
           size="small"
           @change="handleModelChange"
           class="model-select"
         >
-          <el-option 
-            v-for="model in availableModels" 
-            :key="model.value" 
-            :label="model.label" 
+          <el-option
+            v-for="model in availableModels"
+            :key="model.value"
+            :label="model.label"
             :value="model.value"
           />
         </el-select>
-        <el-button 
-          size="small" 
+        <el-button
+          size="small"
           @click="clearChatHistory"
-          class="refresh-btn"
+          class="action-btn refresh-btn"
           :disabled="loading"
         >
-          刷新
+          清空
         </el-button>
-        <el-button class="gradient-btn" @click="$router.push('/gallery')">
+        <el-button class="gradient-btn back-btn" @click="$router.push('/gallery')">
           返回广场
         </el-button>
       </div>
-    </el-card>
+    </header>
 
-    <!-- 主体内容：侧边栏 + 聊天区 -->
-    <div class="main-content">
-      <!-- 可伸缩侧边栏（历史记录） -->
-      <div 
-        class="history-sidebar"
-        :class="{ 'collapsed': !sidebarExpanded }"
-      >
-        <div class="sidebar-header">
+    <div class="main-body">
+      <aside class="history-panel" :class="{ collapsed: !sidebarExpanded }">
+        <div class="panel-header">
           <h3>聊天历史</h3>
-          <div class="sidebar-actions">
-            <el-button 
-              type="text" 
-              size="small" 
-              @click="expandAllHistory"
-              :disabled="historyGroups.length === 0"
-            >
-              全部展开
-            </el-button>
-            <el-button 
-              type="text" 
-              size="small" 
-              @click="collapseAllHistory"
-              :disabled="historyGroups.length === 0"
-            >
-              全部折叠
-            </el-button>
+          <div class="panel-actions">
+            <button class="panel-action-btn" @click="expandAllHistory" :disabled="historyGroupCount === 0">展开</button>
+            <button class="panel-action-btn" @click="collapseAllHistory" :disabled="historyGroupCount === 0">折叠</button>
           </div>
         </div>
 
-        <el-scrollbar class="history-scroll">
+        <div class="panel-scroll">
           <div v-if="historyLoading" class="history-loading">
-            <el-skeleton active :rows="3" class="loading-skeleton" />
+            <el-skeleton active :rows="4" class="loading-skeleton" />
           </div>
-          
-          <div v-else-if="historyGroups.length === 0" class="empty-history">
-            <el-empty description="暂无聊天历史" size="small" />
+
+          <div v-else-if="historyGroupCount === 0" class="empty-history">
+            <div class="empty-icon">
+              <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                <circle cx="12" cy="12" r="10" />
+                <polyline points="12 6 12 12 16 14" />
+              </svg>
+            </div>
+            <span>暂无聊天历史</span>
           </div>
 
           <div v-else class="history-groups">
             <div v-for="(group, date) in historyGroups" :key="date" class="history-group">
-              <div class="group-date" @click="toggleGroupCollapse(date)">
+              <button class="group-date" @click="toggleGroupCollapse(date)">
                 <span>{{ formatGroupDate(date) }}</span>
-                <span :class="{ 'rotate': !group.collapsed }" class="group-icon">
-                  ▶
+                <span class="chevron" :class="{ rotated: !group.collapsed }">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                    <polyline points="6 9 12 15 18 9" />
+                  </svg>
                 </span>
-              </div>
+              </button>
 
-              <div 
-                class="group-messages"
-                :class="{ 'hidden': group.collapsed }"
-              >
-                <div 
-                  v-for="(msg, idx) in group.messages" 
-                  :key="idx"
-                  class="history-message-item"
-                  @click="loadHistoryMessage(msg)"
+              <div class="group-messages" :class="{ hidden: group.collapsed }">
+                <button
+                  v-for="item in group.messages"
+                  :key="item.id"
+                  class="history-msg-item"
+                  @click="loadHistoryConversation(item)"
                 >
-                  <div class="history-question">
-                    {{ truncateText(msg.question, 30) }}
-                  </div>
-                  <div class="history-time">
-                    {{ formatTime(msg.create_time).split(' ')[1] }}
-                  </div>
-                </div>
+                  <span class="msg-preview">{{ truncateText(item.question, 28) }}</span>
+                  <span class="msg-time">{{ formatTime(item.timestamp).split(' ')[1] || '' }}</span>
+                </button>
               </div>
             </div>
           </div>
-        </el-scrollbar>
-      </div>
+        </div>
+      </aside>
 
-      <!-- 聊天内容区域 -->
-      <div class="chat-area">
-        <el-scrollbar class="chat-messages" ref="chatScrollRef">
+      <section class="chat-area">
+        <div class="chat-messages" ref="chatScrollRef">
           <div class="message-list">
-            <!-- 系统提示设置 -->
-            <el-card class="system-prompt-card">
+            <div class="system-prompt-card">
               <el-input
-                type="textarea"
                 v-model="systemPrompt"
-                placeholder="请输入系统提示词（例如：你是一个专业的植物学家）"
+                type="textarea"
                 :rows="2"
-                @change="saveSystemPrompt"
-                :maxlength="500" 
-                show-word-limit  
+                placeholder="输入系统提示词，例如：你是一个简洁、准确、不重复回答的 AI 助手"
+                :maxlength="500"
+                show-word-limit
                 class="system-input"
+                @change="saveSystemPrompt"
               />
-              <div class="system-prompt-actions">
-                <el-switch 
-                  v-model="useStreaming" 
-                  active-text="流式对话" 
+              <div class="system-actions">
+                <el-switch
+                  v-model="useStreaming"
+                  active-text="流式对话"
                   inactive-text="标准对话"
-                  class="stream-switch"
+                  size="small"
                 />
-                <el-button 
-                  type="text" 
-                  size="small" 
-                  @click="resetSystemPrompt"
-                  class="reset-prompt-btn"
-                >
-                  重置默认提示
-                </el-button>
+                <button class="reset-btn" @click="resetSystemPrompt">恢复默认</button>
               </div>
-            </el-card>
-
-            <!-- 消息列表 -->
-            <div v-if="messages.length === 0 && !loading" class="empty-state">
-              <el-empty description="开始与AI对话吧～" />
             </div>
 
-            <div v-for="(msg, index) in messages" :key="index" class="message-item">
-              <div v-if="msg.role === 'user'" class="user-message">
-                <el-avatar class="avatar">
-                  <span>你</span>
-                </el-avatar>
-                <div class="message-content">
-                  <div class="sender">你</div>
-                  <div class="text">
-                    {{ msg.content }}
-                    <el-button 
-                      type="text" 
-                      size="small" 
-                      @click="copyMessage(msg.content)"
-                      class="copy-btn"
-                    >
-                      复制
-                    </el-button>
-                  </div>
-                  <div class="timestamp">{{ formatTime(msg.timestamp) }}</div>
-                </div>
+            <div v-if="messages.length === 0 && !loading" class="empty-state">
+              <div class="empty-illustration">
+                <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" opacity="0.4">
+                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                </svg>
+              </div>
+              <p class="empty-text">开始和 AI 对话吧</p>
+              <p class="empty-hint">发送一个问题，界面会只保留一条提问和一条回答，不再重复展示。</p>
+            </div>
+
+            <div v-for="(msg, index) in messages" :key="msg.id || index" class="message-item" :class="msg.role">
+              <div class="msg-avatar">
+                <span>{{ msg.role === 'user' ? '你' : 'AI' }}</span>
               </div>
 
-              <div v-else-if="msg.role === 'assistant'" class="ai-message">
-                <el-avatar class="avatar">
-                  <span>AI</span>
-                </el-avatar>
-                <div class="message-content">
-                  <div class="sender">
-                    {{ selectedModelLabel }}
-                    <el-tag 
-                      size="mini" 
-                      :type="getTagType(msg.status)"
-                      class="status-tag"
-                    >
-                      {{ getStatusText(msg.status) }}
-                    </el-tag>
-                  </div>
-                  <div class="text" :class="{ 'error-text': msg.error }">
-                    {{ msg.content || (msg.error ? '系统繁忙....' : '正在生成回答...') }}
-                    <el-button 
-                      type="text" 
-                      size="small" 
-                      @click="copyMessage(msg.content)"
-                      class="copy-btn"
-                      v-if="msg.status === 'completed'"
-                    >
-                      复制
-                    </el-button>
-                  </div>
-                  <div class="timestamp">{{ formatTime(msg.timestamp) }}</div>
-                  <el-button 
-                    v-if="msg.error" 
-                    type="text" 
-                    text-color="#ff4d4f" 
-                    @click="retryMessage(index)"
+              <div class="msg-bubble-wrapper">
+                <div class="msg-meta">
+                  <span class="msg-sender">{{ msg.role === 'user' ? '你' : selectedModelLabel }}</span>
+                  <el-tag
+                    v-if="msg.role === 'assistant'"
                     size="small"
+                    :type="getTagType(msg.status)"
+                    class="status-tag"
+                    effect="dark"
+                    round
                   >
-                    重试
-                  </el-button>
+                    {{ getStatusText(msg.status) }}
+                  </el-tag>
                 </div>
+
+                <div class="msg-bubble" :class="[msg.role, { error: msg.error }]">
+                  <p class="msg-text">
+                    {{ msg.content || (msg.error ? '系统繁忙，请稍后重试...' : msg.status === 'pending' ? '正在思考中...' : '') }}
+                  </p>
+                  <button
+                    v-if="msg.content"
+                    class="copy-action"
+                    @click="copyMessage(msg.content)"
+                    title="复制内容"
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <rect x="9" y="9" width="13" height="13" rx="2" />
+                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                    </svg>
+                  </button>
+                </div>
+
+                <span class="msg-time">{{ formatTime(msg.timestamp) }}</span>
+
+                <button
+                  v-if="msg.error && msg.role === 'assistant'"
+                  class="retry-btn"
+                  @click="retryMessage(index)"
+                >
+                  重试
+                </button>
               </div>
             </div>
 
             <div v-if="loading" class="loading-indicator">
-              <el-skeleton active :rows="3" class="loading-skeleton" :width="useStreaming ? '90%' : '80%'" />
+              <div class="typing-dots">
+                <span></span>
+                <span></span>
+                <span></span>
+              </div>
             </div>
           </div>
-        </el-scrollbar>
+        </div>
 
-        <!-- 输入区域 -->
-        <el-card class="chat-input-area">
-          <el-input
-            v-model="userInput"
-            type="textarea"
-            :rows="3"
-            placeholder="请输入你的问题...（Enter发送，Ctrl+Enter换行）"
-            :disabled="loading"
-            @keyup.enter.exact="sendQuestion"  
-            @keyup.ctrl.enter.exact="handleInputNewLine" 
-            class="input-field"
-          />
-          <div class="input-actions">
-            <el-button 
-              type="primary" 
-              @click="sendQuestion" 
-              :loading="loading"
-              :disabled="!userInput.trim() || loading"
-              size="default"
-              class="send-btn"
-            >
-              发送
-            </el-button>
+        <footer class="input-area">
+          <div class="input-box">
+            <el-input
+              v-model="userInput"
+              type="textarea"
+              :rows="2"
+              resize="none"
+              class="chat-input"
+              :disabled="loading"
+              :placeholder="loading ? 'AI 正在回复中...' : '请输入你的问题...（Enter 发送，Ctrl+Enter 换行）'"
+              @keyup.enter.exact="sendQuestion"
+              @keyup.ctrl.enter.exact="handleInputNewLine"
+            />
           </div>
-        </el-card>
-      </div>
+
+          <div class="input-footer">
+            <span class="input-hint" v-if="!userInput.trim()">按 Enter 发送消息</span>
+            <button class="send-btn" :class="{ active: userInput.trim() && !loading }" :disabled="!userInput.trim() || loading" @click="sendQuestion">
+              发送
+            </button>
+          </div>
+        </footer>
+      </section>
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, nextTick, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
-import { 
-  ElMessage, ElEmpty, ElSkeleton, ElTag, ElAvatar, ElSelect, 
-  ElOption, ElButton, ElInput, ElScrollbar, ElSwitch, ElMessageBox
-} from 'element-plus';
+import { ElButton, ElInput, ElMessage, ElMessageBox, ElOption, ElSelect, ElSkeleton, ElSwitch, ElTag } from 'element-plus';
 
+defineEmits(['toggle-sidebar']);
 
 const router = useRouter();
 const chatScrollRef = ref(null);
 
-// API端点配置
 const API_BASE_URL = '/ai';
-const STANDARD_API_ENDPOINT = '/chat/query';  // 标准请求端点
-const STREAM_API_ENDPOINT = '/chat/stream';   // 流式请求端点
-const ANSWER_ENDPOINT = '/answer';            // 获取回答的端点
-const HISTORY_ENDPOINT = '/history';          // 聊天历史端点
+const STANDARD_API_ENDPOINT = '/chat/query';
+const STREAM_API_ENDPOINT = '/chat/stream';
+const HISTORY_ENDPOINT = '/history';
 
-// 基础状态管理
+const DEFAULT_SYSTEM_PROMPT = '你是一个有帮助的 AI 助手。回答时保持简洁、准确，不要重复同一个问题的回答。';
+
 const userInput = ref('');
 const messages = ref([]);
+const historyConversations = ref([]);
 const loading = ref(false);
-const historyLoading = ref(false);  // 历史记录加载状态
-const systemPrompt = ref('你是一个 helpful 的人工智能助手');
+const historyLoading = ref(false);
+const systemPrompt = ref(DEFAULT_SYSTEM_PROMPT);
 const useStreaming = ref(true);
 const selectedModelValue = ref('deepseek-r1-250528');
-
 const requestHistory = ref([]);
 const sidebarExpanded = ref(true);
 const historyGroups = ref({});
@@ -284,141 +251,120 @@ const availableModels = ref([
 ]);
 
 const selectedModelLabel = computed(() => {
-  const model = availableModels.value.find(m => m.value === selectedModelValue.value);
+  const model = availableModels.value.find((item) => item.value === selectedModelValue.value);
   return model ? model.label : '未知模型';
 });
 
-// 组件生命周期
-onMounted(() => {
-  loadSystemPrompt();
-  // 从后端加载聊天历史
-  fetchServerChatHistory();
-  nextTick(() => {
-    autoScrollToBottom();
-  });
+const historyGroupCount = computed(() => Object.keys(historyGroups.value).length);
 
-  watch(messages, () => {
+watch(
+  messages,
+  () => {
+    saveLocalChatHistory();
+  },
+  { deep: true }
+);
+
+watch(
+  historyConversations,
+  () => {
     generateHistoryGroups();
-    saveLocalChatHistory();  // 仅保存到本地作为临时存储
-  }, { deep: true });
+  },
+  { deep: true }
+);
+
+onMounted(async () => {
+  loadSystemPrompt();
+  loadLocalChatHistory();
+  await fetchServerChatHistory();
+  autoScrollToBottom();
 });
 
-// 从后端加载聊天历史
 const fetchServerChatHistory = async () => {
   historyLoading.value = true;
   try {
     const response = await fetch(`${API_BASE_URL}${HISTORY_ENDPOINT}`, {
       method: 'GET',
-      credentials: 'include',  // 携带登录信息
-      headers: {
-        'Content-Type': 'application/json'
-      }
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' }
     });
 
     if (!response.ok) {
       if (response.status === 401) {
-        // 未登录，跳转到登录页
-        router.push('/login?redirect=' + encodeURIComponent('/chat'));
-        return ElMessage.warning('请先登录以查看聊天历史');
+        router.push(`/login?redirect=${encodeURIComponent('/chat')}`);
+        ElMessage.warning('请先登录以查看聊天历史');
+        return;
       }
       throw new Error(`获取历史记录失败: ${response.status} ${response.statusText}`);
     }
 
     const data = await response.json();
     if (data.success && Array.isArray(data.data)) {
-      // 转换服务器历史记录格式为本地消息格式
-      convertServerHistoryToMessages(data.data);
-      ElMessage.success(`已加载${data.data.length}条历史记录`);
+      historyConversations.value = normalizeServerHistory(data.data);
     } else {
-      ElMessage.info('暂无聊天历史');
+      historyConversations.value = [];
     }
   } catch (error) {
-    console.error('加载服务器历史记录失败:', error);
+    console.error('加载服务器聊天历史失败:', error);
     ElMessage.error(`加载历史记录失败: ${error.message}`);
-    // 尝试加载本地缓存的历史记录
-    loadLocalChatHistory();
   } finally {
     historyLoading.value = false;
   }
 };
 
-// 转换服务器历史记录为本地消息格式
-const convertServerHistoryToMessages = (serverHistory) => {
-  const messageMap = new Map();
-  
-  // 先收集所有消息
-  serverHistory.forEach(record => {
-    // 添加用户消息
-    const userMsgId = `user-${record.id}`;
-    if (!messageMap.has(userMsgId)) {
-      messageMap.set(userMsgId, {
-        id: userMsgId,
-        role: 'user',
-        content: record.question || record.content,
-        timestamp: record.created_at || record.create_time,
-        serverId: record.id
-      });
-    }
-    
-    // 添加AI消息
-    const aiMsgId = `ai-${record.id}`;
-    if (!messageMap.has(aiMsgId)) {
-      messageMap.set(aiMsgId, {
-        id: aiMsgId,
-        role: 'assistant',
-        content: record.answer || record.content,
-        timestamp: record.created_at || record.create_time,
-        status: 'completed',
-        error: false,
-        serverId: record.id
-      });
-    }
-  });
-  
-  // 转换为数组并按时间排序
-  const messagesArray = Array.from(messageMap.values())
-    .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
-  
-  messages.value = messagesArray;
-  generateHistoryGroups();
-};
-
-// 侧边栏相关功能
-const toggleSidebar = () => {
-  sidebarExpanded.value = !sidebarExpanded.value;
+const normalizeServerHistory = (serverHistory) => {
+  const seen = new Set();
+  return serverHistory
+    .map((record, index) => {
+      const question = String(record.question || '').trim();
+      const answer = String(record.answer || '').trim();
+      const timestamp = record.created_at || record.create_time || new Date().toISOString();
+      const conversationId = record.conversation_id || `${question}-${timestamp}-${index}`;
+      return {
+        id: record.id || `${conversationId}-${index}`,
+        conversationId,
+        question,
+        answer,
+        timestamp
+      };
+    })
+    .filter((item) => {
+      if (!item.question && !item.answer) return false;
+      const key = `${item.conversationId}::${item.question}::${item.answer}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
 };
 
 const generateHistoryGroups = () => {
-  // 从消息中提取用户问题作为历史记录项
-  const userQuestions = messages.value
-    .filter(msg => msg.role === 'user')
-    .map(msg => {
-      // 找到对应的AI回答
-      const aiAnswer = messages.value.find(
-        m => m.role === 'assistant' && m.serverId === msg.serverId
-      );
-      return {
-        ...msg,
-        question: msg.content,
-        answer: aiAnswer?.content || '',
-        create_time: msg.timestamp
-      };
-    })
-    .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
-  
   const groups = {};
-  userQuestions.forEach(msg => {
-    const date = new Date(msg.timestamp).toISOString().split('T')[0];
+
+  historyConversations.value.forEach((item) => {
+    const date = new Date(item.timestamp).toISOString().split('T')[0];
     if (!groups[date]) {
       groups[date] = {
         collapsed: false,
         messages: []
       };
     }
-    groups[date].messages.push(msg);
+    groups[date].messages.push(item);
   });
 
   historyGroups.value = groups;
+};
+
+const expandAllHistory = () => {
+  Object.keys(historyGroups.value).forEach((date) => {
+    historyGroups.value[date].collapsed = false;
+  });
+};
+
+const collapseAllHistory = () => {
+  Object.keys(historyGroups.value).forEach((date) => {
+    historyGroups.value[date].collapsed = true;
+  });
 };
 
 const toggleGroupCollapse = (date) => {
@@ -427,64 +373,39 @@ const toggleGroupCollapse = (date) => {
   }
 };
 
-const expandAllHistory = () => {
-  Object.keys(historyGroups.value).forEach(date => {
-    historyGroups.value[date].collapsed = false;
-  });
-};
+const loadHistoryConversation = (item) => {
+  const nextMessages = [];
 
-const collapseAllHistory = () => {
-  Object.keys(historyGroups.value).forEach(date => {
-    historyGroups.value[date].collapsed = true;
-  });
-};
-
-const loadHistoryMessage = (userMsg) => {
-  messages.value = [];
-  // 添加用户消息
-  messages.value.push({
-    role: 'user',
-    content: userMsg.question,
-    timestamp: userMsg.create_time,
-    serverId: userMsg.serverId
-  });
-  
-  // 添加对应的AI消息
-  if (userMsg.answer) {
-    messages.value.push({
-      role: 'assistant',
-      content: userMsg.answer,
-      status: 'completed',
-      error: false,
-      timestamp: userMsg.create_time,
-      serverId: userMsg.serverId
+  if (item.question) {
+    nextMessages.push({
+      id: `${item.conversationId}-user`,
+      role: 'user',
+      content: item.question,
+      timestamp: item.timestamp,
+      conversationId: item.conversationId
     });
   }
-  
-  nextTick(() => autoScrollToBottom());
-  
+
+  if (item.answer) {
+    nextMessages.push({
+      id: `${item.conversationId}-assistant`,
+      role: 'assistant',
+      content: item.answer,
+      status: 'completed',
+      error: false,
+      timestamp: item.timestamp,
+      conversationId: item.conversationId
+    });
+  }
+
+  messages.value = nextMessages;
+  autoScrollToBottom();
+
   if (window.innerWidth < 768) {
     sidebarExpanded.value = false;
   }
 };
 
-const formatGroupDate = (dateStr) => {
-  const date = new Date(dateStr);
-  const today = new Date().toISOString().split('T')[0];
-  const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-  
-  if (dateStr === today) return '今天';
-  if (dateStr === yesterday) return '昨天';
-  
-  return date.toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' });
-};
-
-const truncateText = (text, maxLength) => {
-  if (text.length <= maxLength) return text;
-  return text.slice(0, maxLength) + '...';
-};
-
-// 核心功能
 const loadSystemPrompt = () => {
   const savedPrompt = localStorage.getItem('ai_system_prompt');
   if (savedPrompt) {
@@ -492,96 +413,146 @@ const loadSystemPrompt = () => {
   }
 };
 
-const resetSystemPrompt = () => {
-  const defaultPrompt = '你是一个 helpful 的人工智能助手';
-  systemPrompt.value = defaultPrompt;
-  saveSystemPrompt();
-  ElMessage.success('已重置为默认系统提示');
-};
-
 const saveSystemPrompt = () => {
   localStorage.setItem('ai_system_prompt', systemPrompt.value);
-  ElMessage.success('系统提示已保存');
+  ElMessage.success('系统提示词已保存');
+};
+
+const resetSystemPrompt = () => {
+  systemPrompt.value = DEFAULT_SYSTEM_PROMPT;
+  saveSystemPrompt();
+};
+
+const loadLocalChatHistory = () => {
+  try {
+    const savedHistory = localStorage.getItem('ai_chat_history');
+    if (!savedHistory) return;
+    const parsedHistory = JSON.parse(savedHistory);
+    if (Array.isArray(parsedHistory)) {
+      messages.value = parsedHistory;
+    }
+  } catch (error) {
+    console.error('加载本地聊天记录失败:', error);
+  }
+};
+
+const saveLocalChatHistory = () => {
+  try {
+    localStorage.setItem('ai_chat_history', JSON.stringify(messages.value.slice(-50)));
+  } catch (error) {
+    console.error('保存本地聊天记录失败:', error);
+  }
+};
+
+const clearChatHistory = () => {
+  ElMessageBox.confirm('确定要清空当前聊天区和本地缓存吗？', '确认清空', {
+    confirmButtonText: '确定',
+    cancelButtonText: '取消',
+    type: 'warning'
+  })
+    .then(() => {
+      messages.value = [];
+      requestHistory.value = [];
+      localStorage.removeItem('ai_chat_history');
+      ElMessage.success('当前聊天已清空');
+    })
+    .catch(() => {});
+};
+
+const formatGroupDate = (dateStr) => {
+  const today = new Date().toISOString().split('T')[0];
+  const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+  if (dateStr === today) return '今天';
+  if (dateStr === yesterday) return '昨天';
+  return new Date(dateStr).toLocaleDateString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  });
 };
 
 const formatTime = (timestamp) => {
   if (!timestamp) return '';
   const date = new Date(timestamp);
   const now = new Date();
-  const todayStart = new Date(now.setHours(0, 0, 0, 0));
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const yesterdayStart = new Date(todayStart.getTime() - 24 * 60 * 60 * 1000);
-  
-  const timeStr = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-  
-  if (date >= todayStart) {
-    return `今天 ${timeStr}`;
-  } else if (date >= yesterdayStart) {
-    return `昨天 ${timeStr}`;
-  } else {
-    const dateStr = date.toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' });
-    return `${dateStr} ${timeStr}`;
-  }
+  const timeStr = date.toLocaleTimeString('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+  if (date >= todayStart) return `今天 ${timeStr}`;
+  if (date >= yesterdayStart) return `昨天 ${timeStr}`;
+  return `${date.toLocaleDateString('zh-CN')} ${timeStr}`;
+};
+
+const truncateText = (text, maxLength) => {
+  const value = String(text || '');
+  if (value.length <= maxLength) return value;
+  return `${value.slice(0, maxLength)}...`;
 };
 
 const handleInputNewLine = () => {
-  if (!loading.value) {
-    const input = document.querySelector('.input-field textarea');
-    if (input) {
-      const start = input.selectionStart;
-      const end = input.selectionEnd;
-      userInput.value = userInput.value.substring(0, start) + '\n' + userInput.value.substring(end);
-      nextTick(() => {
-        input.selectionStart = input.selectionEnd = start + 1;
-      });
-    }
-  }
+  if (loading.value) return;
+  const input = document.querySelector('.chat-input textarea');
+  if (!input) return;
+  const start = input.selectionStart;
+  const end = input.selectionEnd;
+  userInput.value = `${userInput.value.slice(0, start)}\n${userInput.value.slice(end)}`;
+  nextTick(() => {
+    input.selectionStart = start + 1;
+    input.selectionEnd = start + 1;
+  });
 };
 
-const copyMessage = (content) => {
+const copyMessage = async (content) => {
   if (!content) {
-    ElMessage.warning('无内容可复制');
+    ElMessage.warning('没有可复制的内容');
     return;
   }
-  navigator.clipboard.writeText(content).then(() => {
+  try {
+    await navigator.clipboard.writeText(content);
     ElMessage.success('复制成功');
-  }).catch(() => {
+  } catch (error) {
     ElMessage.error('复制失败，请手动复制');
-  });
+  }
 };
 
 const autoScrollToBottom = () => {
   nextTick(() => {
-    const scrollContainer = chatScrollRef.value?.wrapRef;
-    if (scrollContainer) {
-      scrollContainer.scrollTop = scrollContainer.scrollHeight;
+    const el = chatScrollRef.value;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
     }
   });
 };
 
 const getTagType = (status) => {
-  switch (status) {
-    case 'completed': return 'success';
-    case 'pending': return 'info';
-    case 'error': return 'danger';
-    default: return 'info';
-  }
+  if (status === 'completed') return 'success';
+  if (status === 'error') return 'danger';
+  return 'info';
 };
 
 const getStatusText = (status) => {
-  switch (status) {
-    case 'completed': return '完成';
-    case 'pending': return '处理中';
-    case 'error': return '失败';
-    default: return '未知';
-  }
+  if (status === 'completed') return '完成';
+  if (status === 'error') return '失败';
+  return '处理中';
 };
 
-const handleModelChange = (value) => {
-  selectedModelValue.value = value;
-  ElMessage.info(`已切换至模型：${selectedModelLabel.value}`);
+const handleModelChange = () => {
+  ElMessage.info(`已切换到模型：${selectedModelLabel.value}`);
 };
 
-// 消息发送与处理
+const isDuplicateConversation = (question, answer = '') => {
+  const normalizedQuestion = String(question || '').trim();
+  const normalizedAnswer = String(answer || '').trim();
+  if (!normalizedQuestion) return false;
+
+  return historyConversations.value.some((item) => {
+    return item.question === normalizedQuestion && (!normalizedAnswer || item.answer === normalizedAnswer);
+  });
+};
+
 const sendQuestion = async () => {
   const question = userInput.value.trim();
   if (!question) {
@@ -589,59 +560,71 @@ const sendQuestion = async () => {
     return;
   }
 
-  // 添加用户消息
   const userMessage = {
+    id: `user-${Date.now()}`,
     role: 'user',
     content: question,
     timestamp: new Date().toISOString()
   };
-  messages.value.push(userMessage);
-  autoScrollToBottom();
 
-  // 添加AI消息占位
+  messages.value.push(userMessage);
+
   const aiMessageIndex = messages.value.length;
   messages.value.push({
+    id: `assistant-${Date.now()}`,
     role: 'assistant',
     content: '',
     status: 'pending',
     error: false,
     timestamp: new Date().toISOString(),
-    model: selectedModelValue.value,
-    chatType: useStreaming.value ? 'stream' : 'standard'
+    model: selectedModelValue.value
   });
 
-  // 清空输入框 + 加载状态
+  const pendingQuestion = question;
   userInput.value = '';
   loading.value = true;
+  autoScrollToBottom();
 
   try {
-    // 根据模式选择不同的获取回答方式
     if (useStreaming.value) {
-      await fetchStreamingAnswer(question, aiMessageIndex);
+      await fetchStreamingAnswer(pendingQuestion, aiMessageIndex);
     } else {
-      await fetchStandardAnswer(question, aiMessageIndex);
+      await fetchStandardAnswer(pendingQuestion, aiMessageIndex);
     }
-    // 发送成功后重新加载历史记录
-    fetchServerChatHistory();
+
+    const answer = messages.value[aiMessageIndex]?.content || '';
+
+    if (!isDuplicateConversation(pendingQuestion, answer)) {
+      await fetchServerChatHistory();
+    } else {
+      historyConversations.value = normalizeServerHistory([
+        {
+          id: `local-${Date.now()}`,
+          question: pendingQuestion,
+          answer,
+          created_at: new Date().toISOString()
+        },
+        ...historyConversations.value
+      ]);
+    }
   } catch (error) {
-    console.error('获取回答失败:', error);
-    let errorMsg = '获取回答失败: ';
-    if (error.name === 'AbortError') {
-      errorMsg += '请求超时，请检查网络或稍后重试';
-    } else if (error.message.includes('Failed to fetch')) {
-      errorMsg += '网络连接错误，请检查后端服务是否正常运行';
-    } else if (error.message.includes('HTTP错误')) {
-      errorMsg += error.message;
-    } else {
-      errorMsg += error.message || '未知错误';
-    }
-    
+    console.error('获取 AI 回答失败:', error);
     messages.value[aiMessageIndex] = {
       ...messages.value[aiMessageIndex],
       content: '',
       error: true,
       status: 'error'
     };
+
+    let errorMsg = '获取 AI 回答失败: ';
+    if (error.name === 'AbortError') {
+      errorMsg += '请求超时，请稍后重试';
+    } else if (String(error.message || '').includes('Failed to fetch')) {
+      errorMsg += '网络连接异常，请检查后端服务';
+    } else {
+      errorMsg += error.message || '未知错误';
+    }
+
     ElMessage.error(errorMsg);
   } finally {
     loading.value = false;
@@ -649,211 +632,118 @@ const sendQuestion = async () => {
   }
 };
 
-/**
- * 标准请求获取回答
- */
 const fetchStandardAnswer = async (question, messageIndex) => {
-  try {
-    const requestData = {
-      question,
-      timestamp: new Date().toISOString(),
-      type: 'standard',
-      model: selectedModelValue.value
-    };
-    requestHistory.value.push(requestData);
-    
-    // 编码问题以处理特殊字符
-    const encodedQuestion = encodeURIComponent(question);
-    const requestUrl = `${API_BASE_URL}${STANDARD_API_ENDPOINT}/${encodedQuestion}`;
-    console.log('发送标准请求到:', requestUrl);
+  requestHistory.value.push({
+    question,
+    timestamp: new Date().toISOString(),
+    type: 'standard',
+    model: selectedModelValue.value
+  });
 
-    // 发送GET请求
-    const response = await fetch(requestUrl, {
-      method: 'GET',
-      headers: { 
-        'Content-Type': 'application/json',
-      },
-      credentials: 'include'
-    });
+  const encodedQuestion = encodeURIComponent(question);
+  const response = await fetch(`${API_BASE_URL}${STANDARD_API_ENDPOINT}/${encodedQuestion}`, {
+    method: 'GET',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include'
+  });
 
-    if (!response.ok) {
-      let errorData;
-      try {
-        errorData = await response.json();
-      } catch (e) {
-        errorData = { error: '服务器返回错误' };
-      }
-      throw new Error(`HTTP错误：${response.status} ${response.statusText} - ${errorData.error || ''}`);
+  if (!response.ok) {
+    let errorData = {};
+    try {
+      errorData = await response.json();
+    } catch (error) {
+      errorData = { error: '服务器返回错误' };
     }
-
-    const data = await response.json();
-    if (!data.success) {
-      throw new Error(data.error || '获取AI回答失败');
-    }
-
-    // 更新AI回答
-    messages.value[messageIndex] = {
-      ...messages.value[messageIndex],
-      content: data.response,
-      status: 'completed',
-      timestamp: new Date().toISOString()
-    };
-
-  } catch (error) {
-    throw error;
+    throw new Error(`HTTP 错误: ${response.status} ${response.statusText} - ${errorData.error || ''}`);
   }
+
+  const data = await response.json();
+  if (!data.success) {
+    throw new Error(data.error || '获取 AI 回答失败');
+  }
+
+  messages.value[messageIndex] = {
+    ...messages.value[messageIndex],
+    content: data.response,
+    status: 'completed',
+    timestamp: new Date().toISOString()
+  };
 };
 
-/**
- * 流式请求获取回答
- */
 const fetchStreamingAnswer = async (question, messageIndex) => {
-  try {
-    const requestData = {
-      question,
-      timestamp: new Date().toISOString(),
-      type: 'streaming',
-      model: selectedModelValue.value
-    };
-    requestHistory.value.push(requestData);
-    
-    // 编码问题以处理特殊字符
-    const encodedQuestion = encodeURIComponent(question);
-    const requestUrl = `${API_BASE_URL}${STREAM_API_ENDPOINT}/${encodedQuestion}`;
-    console.log('发送流式请求到:', requestUrl);
+  requestHistory.value.push({
+    question,
+    timestamp: new Date().toISOString(),
+    type: 'stream',
+    model: selectedModelValue.value
+  });
 
-    // 发送GET请求
-    const response = await fetch(requestUrl, {
-      method: 'GET',
-      headers: { 
-        'Accept': 'text/event-stream',
-      },
-      credentials: 'include',
-      signal: AbortSignal.timeout(60000)
-    });
+  const encodedQuestion = encodeURIComponent(question);
+  const response = await fetch(`${API_BASE_URL}${STREAM_API_ENDPOINT}/${encodedQuestion}`, {
+    method: 'GET',
+    headers: { Accept: 'text/event-stream' },
+    credentials: 'include',
+    signal: AbortSignal.timeout(60000)
+  });
 
-    if (!response.ok) {
-      let errorData;
-      try {
-        const errorText = await response.text();
-        errorData = JSON.parse(errorText.split('\n\n').find(line => line.startsWith('data: '))?.slice(6) || '{}');
-      } catch (e) {
-        errorData = { error: '服务器返回错误' };
-      }
-      throw new Error(`HTTP错误：${response.status} ${response.statusText} - ${errorData.error || ''}`);
-    }
-
-    if (!response.body) {
-      throw new Error('当前浏览器不支持流式响应，请更换浏览器重试');
-    }
-
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder('utf-8');
-    let fullContent = '';
-
-    // 读取流式响应
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      const chunkStr = decoder.decode(value, { stream: true });
-      const sseMessages = chunkStr.split('\n\n').filter(msg => msg.startsWith('data: '));
-
-      for (const msg of sseMessages) {
-        try {
-          // 忽略结束标记
-          if (msg.includes('[DONE]')) continue;
-          
-          // 解析流式数据
-          const data = JSON.parse(msg.slice(6));
-          
-          if (data.error) {
-            throw new Error(data.error);
-          } else if (data.content) {
-            fullContent += data.content;
-            // 实时更新UI
-            messages.value[messageIndex].content = fullContent;
-            autoScrollToBottom();
-          }
-        } catch (parseError) {
-          console.error('解析流式数据失败:', parseError);
-          continue;
-        }
-      }
-    }
-
-    // 流结束，更新消息状态
-    messages.value[messageIndex] = {
-      ...messages.value[messageIndex],
-      content: fullContent,
-      status: 'completed'
-    };
-
-  } catch (error) {
-    throw error;
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(`HTTP 错误: ${response.status} ${response.statusText} - ${text}`);
   }
+
+  if (!response.body) {
+    throw new Error('当前浏览器不支持流式响应');
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let fullContent = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    const chunk = decoder.decode(value, { stream: true });
+    const lines = chunk.split('\n\n').filter((line) => line.startsWith('data: '));
+
+    for (const line of lines) {
+      if (line.includes('[DONE]')) continue;
+      try {
+        const payload = JSON.parse(line.slice(6));
+        if (payload.error) {
+          throw new Error(payload.error);
+        }
+        if (payload.content) {
+          fullContent += payload.content;
+          messages.value[messageIndex].content = fullContent;
+          autoScrollToBottom();
+        }
+      } catch (error) {
+        console.error('解析流式数据失败:', error);
+      }
+    }
+  }
+
+  messages.value[messageIndex] = {
+    ...messages.value[messageIndex],
+    content: fullContent,
+    status: 'completed'
+  };
 };
 
 const retryMessage = (aiMsgIndex) => {
   const userMsgIndex = aiMsgIndex - 1;
-  if (userMsgIndex < 0 || messages.value[userMsgIndex].role !== 'user') {
-    ElMessage.error('未找到对应的提问，无法重试');
+  if (userMsgIndex < 0 || messages.value[userMsgIndex]?.role !== 'user') {
+    ElMessage.error('未找到对应的问题，无法重试');
     return;
   }
 
-  const userMsg = messages.value[userMsgIndex];
-  userInput.value = userMsg.content;
+  userInput.value = messages.value[userMsgIndex].content;
   messages.value.splice(userMsgIndex, 2);
-
   nextTick(() => {
-    const input = document.querySelector('.input-field textarea');
+    const input = document.querySelector('.chat-input textarea');
     input?.focus();
   });
-  ElMessage.info('已恢复上次提问，请点击发送重试');
-};
-
-// 本地聊天历史管理（作为服务器历史的补充）
-const loadLocalChatHistory = () => {
-  try {
-    const savedHistory = localStorage.getItem('ai_chat_history');
-    if (savedHistory) {
-      const parsedHistory = JSON.parse(savedHistory);
-      if (Array.isArray(parsedHistory)) {
-        messages.value = parsedHistory;
-        ElMessage.success(`已加载本地缓存的${parsedHistory.length}条聊天记录`);
-      }
-    }
-  } catch (error) {
-    console.error('加载本地聊天历史失败:', error);
-  }
-};
-
-const saveLocalChatHistory = () => {
-  try {
-    const maxHistoryCount = 50;
-    const filteredHistory = messages.value.slice(-maxHistoryCount);
-    localStorage.setItem('ai_chat_history', JSON.stringify(filteredHistory));
-  } catch (error) {
-    console.error('保存本地聊天历史失败:', error);
-  }
-};
-
-const clearChatHistory = () => {
-  ElMessageBox.confirm(
-    '确定要清空所有聊天历史吗？此操作不可恢复',
-    '确认清空',
-    {
-      confirmButtonText: '确定',
-      cancelButtonText: '取消',
-      type: 'warning'
-    }
-  ).then(() => {
-    messages.value = [];
-    historyGroups.value = {};
-    requestHistory.value = [];
-    localStorage.removeItem('ai_chat_history');
-    ElMessage.success('聊天历史已清空');
-  }).catch(() => {});
 };
 </script>
 
@@ -861,476 +751,554 @@ const clearChatHistory = () => {
 .ai-chat-container {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 0px);
-  max-height: 100vh;
+  height: 100vh;
   overflow: hidden;
-  background-color: var(--bg-primary);
+  background:
+    radial-gradient(circle at top left, rgba(124, 58, 237, 0.12), transparent 30%),
+    radial-gradient(circle at top right, rgba(6, 182, 212, 0.1), transparent 24%),
+    var(--bg-primary);
 }
 
 .chat-header {
-  border-radius: 0;
-  border-bottom: 1px solid var(--border-color);
-  background: var(--bg-secondary);
-  padding: 12px 20px;
   display: flex;
   align-items: center;
-}
-
-.header-content {
-  display: flex;
   justify-content: space-between;
-  align-items: center;
   gap: 16px;
-  width: 100%;
+  padding: 18px 24px;
+  border-bottom: 1px solid var(--border-color);
+  background: rgba(18, 18, 24, 0.92);
+  backdrop-filter: blur(18px);
 }
 
-.sidebar-toggle-btn {
-  margin-right: 8px;
-  padding: 4px;
+.header-left,
+.header-actions,
+.header-title-group,
+.panel-actions,
+.system-actions,
+.input-footer,
+.msg-meta {
+  display: flex;
+  align-items: center;
 }
 
-.header-content h1 {
+.header-left {
+  gap: 14px;
+}
+
+.header-title-group {
+  gap: 10px;
+}
+
+.header-title-group h1 {
   margin: 0;
   font-size: 1.5rem;
-  font-weight: 600;
-  white-space: nowrap;
-  background: var(--accent-gradient);
+  font-weight: 700;
+  background: linear-gradient(90deg, #f5f3ff 0%, #a78bfa 45%, #22d3ee 100%);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
   background-clip: text;
+}
+
+.header-actions {
+  gap: 12px;
+}
+
+.mobile-menu-btn,
+.panel-action-btn,
+.reset-btn,
+.copy-action,
+.retry-btn,
+.send-btn {
+  cursor: pointer;
+}
+
+.mobile-menu-btn {
+  display: none;
+  width: 38px;
+  height: 38px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
+  align-items: center;
+  justify-content: center;
+}
+
+.model-badge {
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(124, 58, 237, 0.14);
+  border: 1px solid rgba(167, 139, 250, 0.18);
+  color: #c4b5fd;
+  font-size: 0.78rem;
 }
 
 .model-select {
   width: 180px;
 }
 
-.refresh-btn {
-  margin-left: 8px;
+.gradient-btn {
+  border: none;
+  color: #fff;
+  background: linear-gradient(135deg, #7c3aed 0%, #8b5cf6 65%, #22d3ee 160%);
 }
 
-.main-content {
+.main-body {
   display: flex;
   flex: 1;
-  overflow: hidden;
+  min-height: 0;
 }
 
-.history-sidebar {
+.history-panel {
   width: 300px;
-  background: var(--bg-secondary);
   border-right: 1px solid var(--border-color);
-  transition: width 0.3s ease;
+  background: rgba(10, 10, 14, 0.86);
   display: flex;
   flex-direction: column;
+  transition: width 0.28s ease;
+}
+
+.history-panel.collapsed {
+  width: 0;
   overflow: hidden;
 }
 
-.history-sidebar.collapsed {
-  width: 60px;
-}
-
-.sidebar-header {
-  padding: 16px;
-  border-bottom: 1px solid var(--border-color);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.history-sidebar.collapsed .sidebar-header {
-  display: none;
-}
-
-.sidebar-header h3 {
-  margin: 0;
-  font-size: 1rem;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.sidebar-actions {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-}
-
-.sidebar-actions .el-button {
-  padding: 0;
-  font-size: 0.8rem;
-  color: var(--accent-secondary);
-}
-
-.history-scroll {
-  flex: 1;
-  padding: 8px;
-  overflow-y: auto;
-}
-
-.history-loading {
-  padding: 20px;
-}
-
-.empty-history {
-  padding: 40px 0;
-  text-align: center;
-}
-
-.history-groups {
-  padding: 4px 0;
-}
-
-.history-group {
-  margin-bottom: 16px;
-}
-
-.group-date {
-  padding: 8px 12px;
-  font-size: 0.875rem;
-  color: var(--text-muted);
+.panel-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  cursor: pointer;
-  border-radius: var(--radius-sm);
-  transition: background-color 0.2s;
+  padding: 18px 18px 14px;
+  border-bottom: 1px solid var(--border-color);
 }
 
-.group-date:hover {
-  background: var(--bg-card-hover);
+.panel-header h3 {
+  margin: 0;
+  font-size: 1rem;
 }
 
-.history-sidebar.collapsed .group-date {
-  display: none;
+.panel-actions {
+  gap: 8px;
 }
 
-.group-icon {
+.panel-action-btn,
+.reset-btn {
+  border: none;
+  background: transparent;
+  color: #a78bfa;
   font-size: 0.8rem;
-  transition: transform 0.2s;
 }
 
-.rotate {
-  transform: rotate(90deg);
+.panel-scroll,
+.chat-messages {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.panel-scroll {
+  padding: 12px;
+}
+
+.history-loading,
+.empty-history {
+  padding: 28px 12px;
+}
+
+.empty-history {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-muted);
+}
+
+.history-group + .history-group {
+  margin-top: 14px;
+}
+
+.group-date {
+  width: 100%;
+  padding: 10px 12px;
+  border: none;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.chevron {
+  transition: transform 0.2s ease;
+}
+
+.chevron.rotated {
+  transform: rotate(180deg);
 }
 
 .group-messages {
-  padding: 4px 0 4px 12px;
-  transition: all 0.2s;
+  padding: 6px 0 0;
 }
 
 .group-messages.hidden {
   display: none;
 }
 
-.history-sidebar.collapsed .group-messages {
-  display: none;
-}
-
-.history-message-item {
-  padding: 8px 12px;
-  margin-bottom: 4px;
-  font-size: 0.875rem;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
+.history-msg-item {
+  width: 100%;
+  margin-top: 6px;
+  padding: 12px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--text-primary);
   display: flex;
-  justify-content: space-between;
   align-items: flex-start;
-  transition: background-color 0.2s;
-  border-left: 2px solid transparent;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  transition: all 0.2s ease;
 }
 
-.history-message-item:hover {
-  background: var(--bg-card-hover);
-  border-left-color: var(--accent-primary);
+.history-msg-item:hover {
+  border-color: rgba(167, 139, 250, 0.2);
+  background: rgba(124, 58, 237, 0.08);
 }
 
-.history-question {
+.msg-preview {
   flex: 1;
-  color: var(--text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin-right: 8px;
 }
 
-.history-time {
-  font-size: 0.75rem;
+.msg-time {
   color: var(--text-muted);
-  white-space: nowrap;
+  font-size: 0.75rem;
 }
 
 .chat-area {
   flex: 1;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  min-width: 0;
 }
 
 .chat-messages {
   flex: 1;
-  padding: 20px;
-  overflow-y: auto;
+  padding: 24px 24px 8px;
 }
 
 .message-list {
-  max-width: 800px;
+  max-width: 920px;
   margin: 0 auto;
-  width: 100%;
 }
 
 .system-prompt-card {
   margin-bottom: 20px;
-  padding: 15px;
-  background: var(--bg-card) !important;
+  padding: 16px;
   border: 1px solid var(--border-color);
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.025);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
 }
 
-.system-prompt-actions {
-  display: flex;
+.system-actions {
   justify-content: space-between;
-  align-items: center;
-  margin-top: 10px;
-}
-
-.reset-prompt-btn {
-  color: var(--accent-secondary);
-  padding: 0;
-}
-
-.stream-switch {
-  margin-top: 0;
-  float: none;
-}
-
-:deep(.el-switch__label) {
-  color: var(--text-secondary);
+  margin-top: 12px;
 }
 
 .empty-state {
+  padding: 80px 24px;
   text-align: center;
-  padding: 60px 0;
+  color: var(--text-muted);
+}
+
+.empty-text {
+  margin: 14px 0 6px;
+  color: var(--text-primary);
+  font-size: 1.1rem;
 }
 
 .message-item {
-  margin-bottom: 24px;
   display: flex;
-  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 18px;
 }
 
-.user-message {
+.message-item.user {
   flex-direction: row-reverse;
 }
 
-.avatar {
-  width: 40px;
-  height: 40px;
-  flex-shrink: 0;
-  margin-top: 4px;
+.msg-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 14px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 50%;
-}
-
-.user-message .avatar {
-  background: var(--accent-gradient);
+  flex-shrink: 0;
+  font-size: 0.82rem;
+  font-weight: 700;
   color: white;
+  background: linear-gradient(135deg, #0ea5e9, #14b8a6);
+  box-shadow: 0 10px 24px rgba(20, 184, 166, 0.18);
 }
 
-.ai-message .avatar {
-  background: linear-gradient(135deg, #06B6D4, #10B981);
-  color: white;
+.message-item.user .msg-avatar {
+  background: linear-gradient(135deg, #7c3aed, #a78bfa);
+  box-shadow: 0 10px 24px rgba(124, 58, 237, 0.2);
 }
 
-.message-content {
-  max-width: 85%;
-  padding: 0 15px;
+.msg-bubble-wrapper {
+  max-width: min(78%, 760px);
 }
 
-.user-message .message-content {
-  text-align: right;
-}
-
-.sender {
-  font-size: 0.875rem;
-  color: var(--text-muted);
-  margin-bottom: 6px;
+.message-item.user .msg-bubble-wrapper {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.msg-meta {
   gap: 8px;
-}
-
-.user-message .sender {
-  justify-content: flex-end;
-}
-
-.status-tag {
-  margin-left: 0;
-}
-
-.text {
-  padding: 12px 16px;
-  border-radius: 8px;
-  line-height: 1.6;
-  word-break: break-word;
-  position: relative;
-  transition: all 0.2s;
-}
-
-.user-message .text {
-  background: linear-gradient(135deg, #7C3AED, #8B5CF6);
-  color: white;
-  border-top-right-radius: 4px;
-}
-
-.ai-message .text {
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  color: var(--text-primary);
-  border-top-left-radius: 4px;
-}
-
-.error-text {
-  color: var(--error);
-  background: rgba(239, 68, 68, 0.1);
-  border-color: rgba(239, 68, 68, 0.3);
-}
-
-.copy-btn {
-  visibility: hidden;
-  opacity: 0;
-  margin-left: 8px;
+  margin-bottom: 6px;
   padding: 0 4px;
-  font-size: 0.75rem;
-  transition: all 0.2s;
-}
-
-.message-content:hover .copy-btn {
-  visibility: visible;
-  opacity: 1;
-}
-
-.user-message .copy-btn {
-  color: rgba(255, 255, 255, 0.8);
-}
-
-.user-message .copy-btn:hover {
-  color: #fff;
-}
-
-.ai-message .copy-btn {
-  color: var(--accent-secondary);
-}
-
-.timestamp {
-  font-size: 0.75rem;
+  font-size: 0.78rem;
   color: var(--text-muted);
+}
+
+.msg-sender {
+  font-weight: 600;
+}
+
+.msg-bubble {
+  position: relative;
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 14px 16px;
+  border-radius: 18px;
+  line-height: 1.75;
+  word-break: break-word;
+  border: 1px solid var(--border-color);
+}
+
+.msg-bubble.user {
+  color: #fff;
+  border-color: rgba(167, 139, 250, 0.22);
+  background: linear-gradient(135deg, #7c3aed 0%, #8b5cf6 62%, #a78bfa 120%);
+  box-shadow: 0 10px 28px rgba(124, 58, 237, 0.24);
+}
+
+.msg-bubble.assistant {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.msg-bubble.error {
+  border-color: rgba(248, 113, 113, 0.28);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.msg-text {
+  flex: 1;
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.copy-action {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  opacity: 0;
+  flex-shrink: 0;
+  transition: opacity 0.18s ease, background 0.18s ease;
+}
+
+.msg-bubble:hover .copy-action {
+  opacity: 0.72;
+}
+
+.copy-action:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.message-item.user .copy-action:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.retry-btn {
   margin-top: 6px;
+  padding: 4px 10px;
+  border: none;
+  border-radius: 10px;
+  color: #fda4af;
+  background: rgba(239, 68, 68, 0.08);
 }
 
 .loading-indicator {
-  padding: 15px 0;
-  max-width: 80%;
-  margin: 0 auto;
-}
-
-.loading-skeleton {
-  border-radius: 8px;
-}
-
-.chat-input-area {
-  border-radius: 0;
-  border-top: 1px solid var(--border-color);
-  padding: 15px 20px;
-  background: var(--bg-secondary) !important;
-}
-
-.input-field {
-  margin-bottom: 12px;
-  border-radius: 8px;
-}
-
-.input-actions {
   display: flex;
-  justify-content: flex-end;
+  justify-content: flex-start;
+  padding: 6px 0 12px 50px;
+}
+
+.typing-dots {
+  display: flex;
+  gap: 6px;
+  padding: 14px 18px;
+  border: 1px solid var(--border-color);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.typing-dots span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #a78bfa;
+  animation: typingBounce 1.4s infinite ease-in-out;
+}
+
+.typing-dots span:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.typing-dots span:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes typingBounce {
+  0%,
+  80%,
+  100% {
+    transform: scale(0.6);
+    opacity: 0.4;
+  }
+  40% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.input-area {
+  padding: 16px 24px 20px;
+  border-top: 1px solid var(--border-color);
+  background: rgba(18, 18, 24, 0.92);
+  backdrop-filter: blur(18px);
+}
+
+.input-box {
+  border: 1px solid var(--border-color);
+  border-radius: 18px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.03);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.input-box:focus-within {
+  border-color: rgba(167, 139, 250, 0.34);
+  box-shadow: 0 0 0 4px rgba(124, 58, 237, 0.12);
+}
+
+.input-footer {
+  justify-content: space-between;
+  margin-top: 12px;
+}
+
+.input-hint,
+.msg-time {
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  padding: 0 4px;
 }
 
 .send-btn {
-  min-width: 120px;
-  padding: 8px 16px;
-  background: var(--accent-gradient);
+  padding: 10px 20px;
   border: none;
-
-  &:hover {
-    background: linear-gradient(90deg, #6D28D9, #8B5CF6);
-    box-shadow: 0 4px 15px rgba(124, 58, 237, 0.4);
-  }
+  border-radius: 12px;
+  background: rgba(124, 58, 237, 0.16);
+  color: #c4b5fd;
+  font-weight: 600;
+  transition: all 0.22s ease;
 }
 
-:deep(.el-card) {
-  background: var(--bg-secondary) !important;
-  border: 1px solid var(--border-color);
-  color: var(--text-primary);
+.send-btn.active,
+.send-btn:hover:not(:disabled) {
+  color: #fff;
+  background: linear-gradient(135deg, #7c3aed, #8b5cf6);
+  box-shadow: 0 10px 24px rgba(124, 58, 237, 0.28);
+  transform: translateY(-1px);
+}
+
+.send-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 :deep(.el-textarea__inner) {
-  background: var(--bg-card) !important;
-  border-color: var(--border-color) !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
   color: var(--text-primary) !important;
+  font-size: 0.92rem !important;
+  line-height: 1.65 !important;
+  padding: 14px 16px !important;
 }
 
+:deep(.el-textarea__inner::placeholder) {
+  color: var(--text-muted) !important;
+}
+
+:deep(.el-select__wrapper),
 :deep(.el-input__wrapper) {
-  background: var(--bg-card) !important;
-  box-shadow: 0 0 0 1px var(--border-color) !important;
-}
-
-:deep(.el-input__inner) {
-  color: var(--text-primary) !important;
+  background: rgba(255, 255, 255, 0.04) !important;
+  box-shadow: 0 0 0 1px var(--border-color) inset !important;
 }
 
 @media (max-width: 768px) {
-  .history-sidebar {
-    position: absolute;
-    height: calc(100vh - 60px);
-    z-index: 10;
+  .mobile-menu-btn {
+    display: inline-flex;
   }
 
-  .history-sidebar.collapsed {
-    width: 0;
+  .chat-header {
+    padding: 12px 14px;
   }
 
-  .chat-messages {
-    padding: 10px 8px;
+  .header-title-group h1 {
+    font-size: 1.12rem;
   }
 
-  .message-content {
-    max-width: 78%;
-    padding: 0 10px;
+  .model-badge {
+    display: none;
   }
 
-  .header-content h1 {
-    font-size: 1.1rem;
+  .header-actions {
+    gap: 8px;
   }
 
   .model-select {
-    width: 140px;
+    width: 126px;
   }
 
-  .text {
-    padding: 10px 14px;
-    font-size: 0.9rem;
+  .history-panel {
+    position: absolute;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: min(82vw, 300px);
+    z-index: 30;
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.34);
   }
 
-  .sender {
-    font-size: 0.8rem;
+  .chat-messages {
+    padding: 14px 12px 8px;
   }
 
-  .timestamp {
-    font-size: 0.7rem;
+  .msg-bubble-wrapper {
+    max-width: 86%;
   }
 
-  .send-btn {
-    min-width: 100px;
-    font-size: 0.9rem;
+  .input-area {
+    padding: 12px 14px 16px;
   }
 }
 </style>
-    

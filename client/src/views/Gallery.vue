@@ -1,221 +1,279 @@
 <template>
-  <div class="gallery-container">
-    <div class="header">
-      <h1>作品广场</h1>
-      <div class="header-actions">
-        <el-input
-          v-model="searchQuery"
-          placeholder="搜索作品..."
-          class="search-input"
-          :prefix-icon="Search"
-        />
-        <el-button class="gradient-btn" @click="showFilter = !showFilter">
-          筛选
-        </el-button>
-        <el-button v-if="isAuthenticated" class="gradient-btn" @click="$router.push('/create')">
-          开始创作
-        </el-button>
-        <el-button v-else class="gradient-btn" @click="$router.push('/login')">
-          登录
-        </el-button>
-      </div>
-    </div>
-
-    <!-- 权限提示 -->
-    <el-alert
-      v-if="showAdminHint"
-      title="管理员提示：您已获得管理员权限，可以通过顶部导航栏访问管理后台"
-      type="success"
-      :closable="true"
-      class="admin-hint"
-      @close="showAdminHint = false"
-    />
-
-    <!-- 加载状态或错误提示 -->
-    <el-alert 
-      v-if="isLoading" 
-      title="正在加载作品..." 
-      type="info" 
-      :closable="false" 
-      class="status-alert"
-    />
-    
-    <el-alert 
-      v-if="loadError" 
-      title="加载作品失败，显示随机推荐内容" 
-      type="warning" 
-      class="status-alert"
-    />
-
-    <div class="filter-panel" v-if="showFilter && filteredWorks.length > 0">
-      <div class="filter-section">
-        <h3>风格</h3>
-        <div class="tag-list">
-          <el-tag
-            v-for="tag in styleTags"
-            :key="tag"
-            :class="{ active: selectedStyle === tag }"
-            @click="selectedStyle = selectedStyle === tag ? '' : tag"
-          >
-            {{ tag }}
-          </el-tag>
-        </div>
-      </div>
-      
-      <div class="filter-section">
-        <h3>排序</h3>
-        <el-radio-group v-model="sortBy">
-          <el-radio label="latest">最新发布</el-radio>
-          <el-radio label="popular">最受欢迎</el-radio>
-          <el-radio label="trending">热门趋势</el-radio>
-        </el-radio-group>
-      </div>
-    </div>
-
-    <div class="gallery-grid">
-      <el-card 
-        v-for="work in paginatedWorks" 
-        :key="work.id" 
-        class="work-card hover-card"
-        :body-style="{ padding: '0' }"
-        @click="openWorkDetail(work)"
+  <div class="gallery-page">
+    <!-- ====== 左侧边栏（筛选+搜索） ====== -->
+    <aside class="sidebar" :class="{ collapsed: isSidebarCollapsed }">
+      <!-- 折叠按钮 -->
+      <button
+        class="sidebar-toggle"
+        :title="isSidebarCollapsed ? '展开侧栏' : '收起侧栏'"
+        @click="isSidebarCollapsed = !isSidebarCollapsed"
       >
-        <div class="work-image">
-          <img :src="work.image" :alt="work.title" />
-          <div class="work-overlay">
-            <div class="work-actions">
-              <el-button circle class="action-btn" @click.stop="toggleLike(work)">
-                <el-icon :class="{ 'liked': work.liked }"><Star /></el-icon>
-              </el-button>
-              <el-button circle class="action-btn" @click.stop="downloadWork(work)">
-                <el-icon><Download /></el-icon>
-              </el-button>
-            </div>
-          </div>
-          <div class="work-stats">
-            <span><el-icon><View /></el-icon> {{ work.views || 0 }}</span>
-            <span><el-icon><Star /></el-icon> {{ work.likes || 0 }}</span>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+          <polyline points="15 18 9 12 15 6"/>
+        </svg>
+      </button>
+
+      <!-- 侧栏内容 -->
+      <div class="sidebar-inner">
+        <!-- 品牌区 -->
+        <div class="sidebar-brand">
+          <h2>作品广场</h2>
+          <span class="work-count">{{ filteredWorks.length }} 件作品</span>
+        </div>
+
+        <!-- 搜索 -->
+        <div class="sidebar-section">
+          <label class="section-label">搜索</label>
+          <div class="search-box">
+            <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input v-model="searchQuery" type="text" placeholder="搜索标题、标签..." />
+            <button v-if="searchQuery" class="clear-btn" @click="searchQuery = ''">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
           </div>
         </div>
-        <div class="work-info">
-          <h3>{{ work.title }}</h3>
-          <p class="work-author">by {{ work.author }}</p>
-          <div class="work-tags">
-            <el-tag
-              v-for="(tag, tagIndex) in work.tags"
-              :key="tagIndex"
-              size="small"
-              @mouseenter="highlightTag(tag)"
-              @mouseleave="clearHighlight"
-              @click.stop="selectTag(tag)"
+
+        <!-- 排序 -->
+        <div class="sidebar-section">
+          <label class="section-label">排序</label>
+          <div class="sort-options">
+            <button
+              v-for="opt in sortOptions"
+              :key="opt.value"
+              class="sort-item"
+              :class="{ active: sortBy === opt.value }"
+              @click="sortBy = opt.value"
             >
-              {{ tag }}
-            </el-tag>
+              {{ opt.label }}
+            </button>
           </div>
         </div>
-      </el-card>
-    </div>
 
-    <div class="pagination" v-if="filteredWorks.length > 0">
-      <el-pagination
-        background
-        layout="prev, pager, next, sizes, total"
-        :total="filteredWorks.length"
-        :page-size="pageSize"
-        :current-page="currentPage"
-        :page-sizes="[12, 24, 48, 96]"
-        @current-change="handlePageChange"
-        @size-change="handleSizeChange"
-      />
-    </div>
+        <!-- 风格筛选 -->
+        <div class="sidebar-section">
+          <label class="section-label">风格</label>
+          <div class="tag-cloud">
+            <button
+              v-for="tag in styleTags"
+              :key="tag"
+              class="tag-chip"
+              :class="{ active: selectedStyle === tag }"
+              @click="selectedStyle = selectedStyle === tag ? '' : tag"
+            >{{ tag }}</button>
+          </div>
+        </div>
 
-    <!-- 作品详情对话框 -->
-    <el-dialog 
-      v-model="detailDialogVisible" 
-      :title="selectedWork?.title" 
-      width="80%"
-      top="5vh"
-      custom-class="work-detail-dialog"
+        <!-- 快捷统计 -->
+        <div class="sidebar-stats">
+          <div class="mini-stat">
+            <span class="mini-stat-value">{{ totalViews }}</span>
+            <span class="mini-stat-label">总浏览</span>
+          </div>
+          <div class="mini-stat">
+            <span class="mini-stat-value">{{ totalLikes }}</span>
+            <span class="mini-stat-label">总收藏</span>
+          </div>
+          <div class="mini-stat">
+            <span class="mini-stat-value">{{ totalDownloads }}</span>
+            <span class="mini-stat-label">总下载</span>
+          </div>
+        </div>
+
+        <!-- 操作按钮 -->
+        <div class="sidebar-actions">
+          <button
+            v-if="isAuthenticated"
+            class="accent-btn full-width"
+            @click="$router.push('/create')"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            开始创作
+          </button>
+          <button
+            v-else
+            class="accent-btn full-width"
+            @click="$router.push('/login')"
+          >
+            登录创作
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ====== 右侧主内容区 ====== -->
+    <main class="main-content">
+      <!-- 状态提示条 -->
+      <div v-if="showAdminHint && isAdmin" class="status-bar success">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 11-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+        <span>管理员权限已激活，可访问管理后台</span>
+        <button class="status-close" @click="showAdminHint = false">&times;</button>
+      </div>
+
+      <div v-if="isLoading" class="status-bar info">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+        <span>正在加载作品...</span>
+      </div>
+
+      <div v-if="loadError && !isLoading" class="status-bar warning">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <span>加载失败，显示推荐内容</span>
+      </div>
+
+      <!-- 作品网格 -->
+      <section v-loading="isLoading" class="works-grid-wrapper">
+        <!-- 空状态 -->
+        <div v-if="!isLoading && !filteredWorks.length" class="empty-state">
+          <div class="empty-icon">
+            <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+          </div>
+          <p class="empty-title">暂无作品</p>
+          <p class="empty-desc">换个关键词试试吧</p>
+        </div>
+
+        <!-- 卡片网格 -->
+        <div v-else class="works-grid">
+          <article
+            v-for="work in paginatedWorks"
+            :key="work.id"
+            class="work-card"
+            @click="openWorkDetail(work)"
+          >
+            <!-- 媒体区 -->
+            <div class="card-media">
+              <img :src="work.image || work.image_url" :alt="work.title" loading="lazy" />
+              <div class="card-overlay">
+                <div class="overlay-left">
+                  <span class="overlay-type">{{ work.media_type === 'video' ? 'VIDEO' : 'IMAGE' }}</span>
+                </div>
+                <div class="overlay-right">
+                  <button class="icon-sm" @click.stop="toggleLike(work)" title="收藏">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" :stroke="work.liked ? 'currentColor' : 'currentColor'" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+                  </button>
+                  <button class="icon-sm" @click.stop="downloadWork(work)" title="下载">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  </button>
+                </div>
+              </div>
+              <!-- 底部数据条 -->
+              <div class="media-footer">
+                <span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>{{ work.views || 0 }}</span>
+                <span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>{{ work.likes || 0 }}</span>
+                <span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>{{ work.downloads || 0 }}</span>
+              </div>
+            </div>
+
+            <!-- 文字信息 -->
+            <div class="card-info">
+              <h3 class="card-title">{{ work.title }}</h3>
+              <p class="card-author">by {{ work.author || '匿名创作者' }}</p>
+              <div class="card-tags" v-if="work.tags?.length">
+                <span v-for="(tag, i) in work.tags.slice(0, 3)" :key="i" class="tag" @click.stop="selectTag(tag)">{{ tag }}</span>
+                <span v-if="work.tags.length > 3" class="tag tag-more">+{{ work.tags.length - 3 }}</span>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- 分页 -->
+      <div v-if="filteredWorks.length > pageSize" class="pagination-row">
+        <el-pagination
+          background
+          layout="prev, pager, next, sizes, total"
+          :total="filteredWorks.length"
+          :page-size="pageSize"
+          :current-page="currentPage"
+          :page-sizes="[12, 24, 48]"
+          small
+          @current-change="handlePageChange"
+          @size-change="handleSizeChange"
+        />
+      </div>
+    </main>
+
+    <!-- ====== 作品详情弹窗 ====== -->
+    <el-dialog
+      v-model="detailDialogVisible"
+      width="720px"
+      top="4vh"
+      class="detail-dialog"
+      :show-close="true"
+      destroy-on-close
       @close="closeDetailDialog"
     >
-      <div v-if="selectedWork" class="work-detail">
-        <div class="detail-image">
-          <!-- 修复：判断selectedWork.image存在再渲染，避免报错 -->
-          <img v-if="selectedWork.image" :src="selectedWork.image" :alt="selectedWork.title" />
-          <div class="image-actions">
-            <el-button class="gradient-btn" @click="downloadWork(selectedWork)">
-              <el-icon><Download /></el-icon>
-              下载原图
-            </el-button>
-            <el-button 
-              class="gradient-btn" 
-              :class="{ 'liked': selectedWork.liked }"
-              @click="toggleLike(selectedWork)"
-            >
-              <el-icon><Star /></el-icon>
-              {{ selectedWork.liked ? '已收藏' : '收藏' }} ({{ selectedWork.likes || 0 }})
-            </el-button>
-          </div>
+      <template #header>
+        <div class="dialog-header">
+          <h3>{{ selectedWork?.title }}</h3>
+          <span class="dialog-sub">{{ selectedWork?.author }} · {{ formatDate(selectedWork?.createdAt) }}</span>
         </div>
+      </template>
+
+      <div v-if="selectedWork" class="detail-body">
+        <!-- 媒体 -->
+        <div class="detail-media">
+          <img v-if="selectedWork.image" :src="selectedWork.image" :alt="selectedWork.title" />
+        </div>
+
+        <!-- 信息 -->
         <div class="detail-info">
-          <div class="info-header">
-            <h2>{{ selectedWork.title }}</h2>
-            <p class="author">by {{ selectedWork.author }}</p>
-            <p class="create-time">{{ formatDate(selectedWork.createdAt) }}</p>
-          </div>
-          
+          <!-- 统计 -->
           <div class="info-stats">
-            <div class="stat-item">
-              <el-icon><View /></el-icon>
-              <span>{{ selectedWork.views || 0 }} 次浏览</span>
+            <div class="stat">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+              <span>{{ selectedWork.views || 0 }} 浏览</span>
             </div>
-            <div class="stat-item">
-              <el-icon><Download /></el-icon>
-              <span>{{ selectedWork.downloads || 0 }} 次下载</span>
+            <div class="stat">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+              <span>{{ selectedWork.likes || 0 }} 收藏</span>
             </div>
-            <div class="stat-item">
-              <el-icon><Star /></el-icon>
-              <span>{{ selectedWork.likes || 0 }} 次收藏</span>
-            </div>
-          </div>
-          
-          <div class="info-tags">
-            <h3>标签</h3>
-            <div class="tags-list">
-              <el-tag
-                v-for="(tag, index) in selectedWork.tags"
-                :key="index"
-                type="info"
-                @click="selectTag(tag)"
-              >
-                {{ tag }}
-              </el-tag>
+            <div class="stat">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>{{ selectedWork.downloads || 0 }} 下载</span>
             </div>
           </div>
-          
-          <div class="info-description" v-if="selectedWork.description">
-            <h3>作品描述</h3>
+
+          <!-- 标签 -->
+          <div v-if="selectedWork.tags?.length" class="info-block">
+            <span class="block-label">标签</span>
+            <div class="block-tags">
+              <span v-for="(tag, i) in selectedWork.tags" :key="i" class="tag" @click="selectTag(tag)">{{ tag }}</span>
+            </div>
+          </div>
+
+          <!-- 描述 -->
+          <div v-if="selectedWork.description" class="info-block">
+            <span class="block-label">描述</span>
             <p>{{ selectedWork.description }}</p>
           </div>
-          
-          <div class="info-prompt" v-if="selectedWork.prompt">
-            <h3>生成提示词</h3>
-            <el-input
-              type="textarea"
-              :value="selectedWork.prompt"
-              readonly
-              :rows="3"
-              class="prompt-text"
-            />
-            <el-button class="gradient-btn copy-btn" @click="copyPrompt(selectedWork.prompt)">
-              <el-icon><DocumentCopy /></el-icon>
-              复制提示词
-            </el-button>
+
+          <!-- 提示词 -->
+          <div v-if="selectedWork.prompt" class="info-block">
+            <span class="block-label">生成提示词</span>
+            <pre class="prompt-text">{{ selectedWork.prompt }}</pre>
+            <button class="copy-btn" @click="copyPrompt(selectedWork.prompt)">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
+              复制
+            </button>
+          </div>
+
+          <!-- 操作 -->
+          <div class="detail-actions">
+            <button class="accent-btn" @click="downloadWork(selectedWork)">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              下载原图
+            </button>
+            <button
+              class="action-btn"
+              :class="{ liked: selectedWork.liked }"
+              @click="toggleLike(selectedWork)"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+              {{ selectedWork.liked ? '已收藏' : '收藏' }}
+            </button>
           </div>
         </div>
       </div>
     </el-dialog>
-
   </div>
 </template>
 
@@ -224,19 +282,12 @@ import { ref, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserStore } from '../stores/user'
 import { ElMessage, ElNotification } from 'element-plus'
-import { 
-  Search, 
-  Star, 
-  Download, 
-  View, 
-  DocumentCopy
-} from '@element-plus/icons-vue'
 
 const router = useRouter()
 const userStore = useUserStore()
 
+// 状态
 const searchQuery = ref('')
-const showFilter = ref(false)
 const selectedStyle = ref('')
 const sortBy = ref('latest')
 const works = ref([])
@@ -247,772 +298,734 @@ const loadError = ref(false)
 const detailDialogVisible = ref(false)
 const selectedWork = ref(null)
 const showAdminHint = ref(false)
+const isSidebarCollapsed = ref(false)
 
+// 排序选项
+const sortOptions = [
+  { label: '最新发布', value: 'latest' },
+  { label: '最受欢迎', value: 'popular' },
+  { label: '热门趋势', value: 'trending' },
+]
+
+// 风格标签库
+const styleTags = ["赛博朋克", "数字艺术", "油画", "水墨画", "素描", "版画", "水彩", "自然", "机械", "梦幻", "复古", "像素", "手绘", "写实", "印象派"]
+const themes = ["城市", "森林", "海洋", "宇宙", "人物", "动物", "静物", "建筑", "风景", "幻想", "记忆", "梦境", "未来", "过去", "情感"]
+const adjectives = ["绚丽的", "神秘的", "宁静的", "动态的", "破碎的", "和谐的", "矛盾的", "深邃的", "明亮的", "幽暗的", "抽象的", "具体的"]
+const authors = ["AI创作者", "数字艺术家", "匿名创作者", "幻想家", "视觉诗人", "像素大师"]
+
+// 计算属性
+const isAuthenticated = computed(() => userStore.isLoggedIn)
+const isAdmin = computed(() => userStore.isAdmin)
+
+// 统计汇总
+const totalViews = computed(() => works.value.reduce((sum, w) => sum + (w.views || 0), 0))
+const totalLikes = computed(() => works.value.reduce((sum, w) => sum + (w.likes || 0), 0))
+const totalDownloads = computed(() => works.value.reduce((sum, w) => sum + (w.downloads || 0), 0))
+
+// 筛选排序
+const filteredWorks = computed(() => {
+  let result = [...works.value]
+  if (searchQuery.value.trim()) {
+    const q = searchQuery.value.trim().toLowerCase()
+    result = result.filter(w =>
+      (w.title || '').toLowerCase().includes(q) ||
+      (w.tags || []).some(t => t.toLowerCase().includes(q)) ||
+      (w.author || '').toLowerCase().includes(q)
+    )
+  }
+  if (selectedStyle.value) {
+    result = result.filter(w => (w.tags || []).includes(selectedStyle.value))
+  }
+  return result.sort((a, b) => {
+    const da = new Date(a.createdAt || a.created_at || 0)
+    const db = new Date(b.createdAt || b.created_at || 0)
+    if (sortBy.value === 'latest') return db - da
+    if (sortBy.value === 'popular') return (b.likes || 0) - (a.likes || 0)
+    const daysA = Math.max(1, (Date.now() - da.getTime()) / 86400000)
+    const daysB = Math.max(1, (Date.now() - db.getTime()) / 86400000)
+    return (b.likes || 0) / daysB - (a.likes || 0) / daysA
+  })
+})
+
+const paginatedWorks = computed(() => {
+  const start = (currentPage.value - 1) * pageSize.value
+  return filteredWorks.value.slice(start, start + pageSize.value)
+})
+
+// 初始化
 onMounted(async () => {
   await userStore.checkAuth()
   fetchWorks()
-
   if (userStore.isAdmin && !localStorage.getItem('adminHintShown')) {
     showAdminHint.value = true
     localStorage.setItem('adminHintShown', 'true')
   }
 })
 
-const isAuthenticated = computed(() => userStore.isLoggedIn)
-const isAdmin = computed(() => userStore.isAdmin)
-
-// 风格标签和主题词库
-const styleTags = ["赛博朋克", "数字艺术", "油画", "水墨画", "素描", "版画", "水彩", "自然", "机械", "梦幻", "复古", "像素", "手绘", "写实", "印象派"]
-const themes = ["城市", "森林", "海洋", "宇宙", "人物", "动物", "静物", "建筑", "风景", "幻想", "记忆", "梦境", "未来", "过去", "情感"]
-const adjectives = ["绚丽的", "神秘的", "宁静的", "动态的", "破碎的", "和谐的", "矛盾的", "深邃的", "明亮的", "幽暗的", "抽象的", "具体的", "流动的", "凝固的"]
-const authors = ["AI创作者", "数字艺术家", "匿名创作者", "幻想家", "视觉诗人", "像素大师", "色彩魔术师", "光影雕刻家"]
-
-// 生成随机作品数据
+// 数据获取
 const generateRandomWorks = (count) => {
-  const randomWorks = []
+  const arr = []
   for (let i = 1; i <= count; i++) {
-    const randomTags = styleTags.sort(() => 0.5 - Math.random()).slice(0, Math.floor(Math.random() * 3) + 2);
-    const theme = themes[Math.floor(Math.random() * themes.length)];
-    const adjective = adjectives[Math.floor(Math.random() * adjectives.length)];
-    
-    randomWorks.push({
+    const tags = [...styleTags].sort(() => 0.5 - Math.random()).slice(0, Math.floor(Math.random() * 3) + 2)
+    const theme = themes[Math.floor(Math.random() * themes.length)]
+    const adj = adjectives[Math.floor(Math.random() * adjectives.length)]
+    arr.push({
       id: `random-${Date.now()}-${i}`,
-      title: `${adjective}${theme}`,
+      title: `${adj}${theme}`,
       author: isAuthenticated.value ? userStore.userName : authors[Math.floor(Math.random() * authors.length)],
       image: `https://picsum.photos/id/${Math.floor(Math.random() * 1000)}/600/400`,
-      tags: randomTags,
+      tags,
       likes: Math.floor(Math.random() * 1000),
       views: Math.floor(Math.random() * 5000),
       downloads: Math.floor(Math.random() * 500),
-      description: ["充满想象力的数字艺术", "融合多种风格的AI创作"][Math.floor(Math.random() * 2)],
-      prompt: ["赛博朋克城市夜景", "梦幻森林荧光植物"][Math.floor(Math.random() * 2)],
-      createdAt: new Date(Date.now() - Math.random() * 30 * 24 * 60 * 60 * 1000),
-      liked: localStorage.getItem(`liked_${`random-${Date.now()}-${i}`}`) === 'true'
+      description: ['充满想象力的数字艺术', '融合多种风格的AI创作'][Math.floor(Math.random() * 2)],
+      prompt: ['赛博朋克城市夜景，霓虹灯，未来感', '梦幻森林荧光植物，柔和光线'][Math.floor(Math.random() * 2)],
+      createdAt: new Date(Date.now() - Math.random() * 30 * 86400000),
+      liked: false,
     })
   }
-  return randomWorks
+  return arr
 }
 
-// 加载作品数据 - 修复错误的selectedWork.image赋值逻辑
 const fetchWorks = async () => {
+  isLoading.value = true
   try {
-    isLoading.value = true;
-    const response = await fetch('/api/works', {
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      timeout: 5000
-    });
-
-    if (!response.ok) throw new Error(`状态码: ${response.status}`);
-    const data = await response.json();
-
+    const res = await fetch('/api/works', { credentials: 'include' })
+    const data = await res.json()
     if (data.success && Array.isArray(data.data)) {
-      // 修复：正确处理作品列表数据，删除错误的selectedWork.image赋值
       works.value = data.data.map(work => {
-        // 解析tags字段：后端返回JSON字符串，需转为数组
-        let parsedTags = [];
-        if (work.tags) {
-          try {
-            parsedTags = typeof work.tags === 'string' ? JSON.parse(work.tags) : (Array.isArray(work.tags) ? work.tags : []);
-          } catch (e) {
-            parsedTags = [work.tags];
-          }
-        }
-
+        let parsed = []
+        try {
+          parsed = typeof work.tags === 'string' ? JSON.parse(work.tags) : (Array.isArray(work.tags) ? work.tags : [])
+        } catch { parsed = [work.tags] }
         return {
           ...work,
           image: work.image || work.image_url,
           image_url: work.image_url || work.image,
-          tags: parsedTags,
+          tags: parsed,
           author: work.author || '匿名创作者',
           liked: localStorage.getItem(`liked_${work.id}`) === 'true',
           createdAt: work.createdAt || work.created_at || new Date(),
-          is_public: work.is_public !== undefined ? work.is_public : (work.isPublic !== undefined ? work.isPublic : 1)
-        };
-      });
-
-      loadError.value = false;
-      if (works.value.length === 0) {
-        ElMessage.info('当前作品广场暂无公开作品');
-      }
-    } else {
-      throw new Error('数据格式错误');
-    }
-  } catch (error) {
-    console.error('加载作品失败:', error);
-    loadError.value = true;
-    works.value = generateRandomWorks(24);
-    ElMessage.warning('加载失败，显示随机作品');
+          media_type: work.media_type || (work.video_url ? 'video' : 'image'),
+        }
+      })
+      loadError.value = false
+    } else throw new Error('格式错误')
+  } catch (e) {
+    console.error(e)
+    loadError.value = true
+    works.value = generateRandomWorks(24)
+    ElMessage.warning('加载失败，显示随机作品')
   } finally {
-    isLoading.value = false;
+    isLoading.value = false
   }
 }
 
-// 作品筛选和排序
-const filteredWorks = computed(() => {
-  let result = [...works.value];
-  
-  // 搜索筛选
-  if (searchQuery.value.trim()) {
-    const lowerQuery = searchQuery.value.trim().toLowerCase();
-    result = result.filter(work => 
-      (work.title || '').toLowerCase().includes(lowerQuery) ||
-      (work.tags?.some(tag => tag.toLowerCase().includes(lowerQuery))) ||
-      (work.author || '').toLowerCase().includes(lowerQuery)
-    );
-  }
-  
-  // 风格筛选
-  if (selectedStyle.value) {
-    result = result.filter(work => work.tags?.includes(selectedStyle.value));
-  }
-  
-  // 排序
-  return result.sort((a, b) => {
-    const dateA = new Date(a.createdAt || a.created_at || 0);
-    const dateB = new Date(b.createdAt || b.created_at || 0);
-    if (sortBy.value === 'latest') return dateB - dateA;
-    if (sortBy.value === 'popular') return (b.likes || 0) - (a.likes || 0);
-    const daysA = (Date.now() - dateA.getTime()) / (1000 * 60 * 60 * 24) || 1;
-    const daysB = (Date.now() - dateB.getTime()) / (1000 * 60 * 60 * 24) || 1;
-    return (b.likes || 0) / daysB - (a.likes || 0) / daysA;
-  });
-});
-
-// 分页处理
-const paginatedWorks = computed(() => {
-  const start = (currentPage.value - 1) * pageSize.value;
-  const end = start + pageSize.value;
-  return filteredWorks.value.slice(start, end);
-});
-
-// 标签高亮、分页事件、作品详情等逻辑（保持不变，确保参数合法）
-const highlightTag = (tag) => {
-  if (!tag) return;
-  document.querySelectorAll('.work-tags .el-tag, .tag-list .el-tag').forEach(el => {
-    el.classList.toggle('highlight', el.textContent?.trim() === tag);
-  });
-};
-
-const clearHighlight = () => {
-  document.querySelectorAll('.el-tag.highlight').forEach(el => el.classList.remove('highlight'));
-};
-
+// 交互方法
 const handlePageChange = (page) => {
   if (page >= 1 && page <= Math.ceil(filteredWorks.value.length / pageSize.value)) {
-    currentPage.value = page;
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    currentPage.value = page
+    window.scrollTo({ top: 0, behavior: 'smooth' })
   }
-};
+}
 
 const handleSizeChange = (size) => {
-  pageSize.value = size;
-  currentPage.value = 1;
-};
+  pageSize.value = size
+  currentPage.value = 1
+}
 
 const openWorkDetail = (work) => {
-  if (!work) return;
-  selectedWork.value = JSON.parse(JSON.stringify(work)); // 深拷贝避免修改原数据
-  detailDialogVisible.value = true;
-  if (selectedWork.value.views !== undefined) selectedWork.value.views++;
-};
+  if (!work) return
+  selectedWork.value = JSON.parse(JSON.stringify(work))
+  detailDialogVisible.value = true
+  // 浏览量自增
+  if (selectedWork.value.views !== undefined) selectedWork.value.views++
+}
 
 const closeDetailDialog = () => {
-  detailDialogVisible.value = false;
-  selectedWork.value = null; // 重置为null，避免内存泄漏
-};
+  detailDialogVisible.value = false
+  selectedWork.value = null
+}
 
 const toggleLike = (work) => {
-  if (!isAuthenticated.value) {
-    ElMessage.warning('请先登录');
-    router.push('/login');
-    return;
-  }
-  if (!work?.id) return;
-  
-  work.liked = !work.liked;
-  work.likes = work.liked ? (work.likes || 0) + 1 : Math.max(0, (work.likes || 1) - 1);
-  ElMessage.success(work.liked ? '已收藏' : '已取消收藏');
-  localStorage.setItem(`liked_${work.id}`, work.liked);
-  
-  const index = works.value.findIndex(item => item.id === work.id);
-  if (index !== -1) works.value[index] = { ...works.value[index], ...work };
-};
+  if (!isAuthenticated.value) { ElMessage.warning('请先登录'); router.push('/login'); return }
+  if (!work?.id) return
+  work.liked = !work.liked
+  work.likes = work.liked ? (work.likes || 0) + 1 : Math.max(0, (work.likes || 1) - 1)
+  ElMessage.success(work.liked ? '已收藏' : '已取消收藏')
+  localStorage.setItem(`liked_${work.id}`, work.liked)
+  const idx = works.value.findIndex(i => i.id === work.id)
+  if (idx !== -1) works.value[idx] = { ...works.value[idx], ...work }
+}
 
 const downloadWork = async (work) => {
-  if (!isAuthenticated.value) {
-    ElMessage.warning('请先登录');
-    router.push('/login');
-    return;
-  }
-  if (!work?.image && !work?.image_url) {
-    ElMessage.error('图片地址无效');
-    return;
-  }
-  
+  if (!isAuthenticated.value) { ElMessage.warning('请先登录'); router.push('/login'); return }
+  const url = work.image || work.image_url
+  if (!url) { ElMessage.error('图片地址无效'); return }
   try {
-    // 获取图片URL
-    const imageUrl = work.image || work.image_url;
-    
-    // 获取图片数据
-    const response = await fetch(imageUrl, {
-      credentials: 'include',
-      mode: 'cors'
-    });
-    
-    if (!response.ok) throw new Error('图片资源获取失败');
-    
-    // 处理文件下载
-    const blob = await response.blob();
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${work.title || 'AI作品'}_${Date.now()}.jpg`;
-    document.body.appendChild(a);
-    a.click();
-    window.URL.revokeObjectURL(url);
-    document.body.removeChild(a);
-    
-    ElNotification.success({ title: '下载成功', message: `「${work.title}」已开始下载` });
-    work.downloads = (work.downloads || 0) + 1;
-    
-    fetch(`/api/works/${work.id}/download`, {
-      method: 'POST',
-      credentials: 'include'
-    }).catch(err => console.error('记录下载失败:', err));
-  } catch (error) {
-    ElMessage.error('下载失败');
-    console.error(error);
-  }
-};
+    const res = await fetch(url, { mode: 'cors' })
+    if (!res.ok) throw new Error('资源获取失败')
+    const blob = await res.blob()
+    const a = document.createElement('a')
+    a.href = window.URL.createObjectURL(blob)
+    a.download = `${work.title || 'AI作品'}_${Date.now()}.jpg`
+    a.click()
+    window.URL.revokeObjectURL(a.href)
+    ElNotification.success({ title: '下载成功', message: `「${work.title}」已开始下载` })
+    work.downloads = (work.downloads || 0) + 1
+    fetch(`/api/works/${work.id}/download`, { method: 'POST', credentials: 'include' }).catch(() => {})
+  } catch (e) { ElMessage.error('下载失败'); console.error(e) }
+}
 
 const selectTag = (tag) => {
-  if (typeof tag === 'string') {
-    selectedStyle.value = tag;
-    showFilter.value = true;
-    currentPage.value = 1;
-  }
-};
+  if (typeof tag === 'string') { selectedStyle.value = tag; currentPage.value = 1 }
+}
 
 const formatDate = (date) => {
-  if (!date) return '未知日期';
-  try {
-    return new Date(date).toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' });
-  } catch (e) {
-    return date.toString().slice(0, 10);
-  }
-};
+  if (!date) return '--'
+  try { return new Date(date).toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' }) }
+  catch { return String(date).slice(0, 10) }
+}
 
 const copyPrompt = (prompt) => {
-  if (!prompt) return ElMessage.warning('无提示词可复制');
-  navigator.clipboard.writeText(prompt)
-    .then(() => ElMessage.success('已复制'))
-    .catch(() => ElMessage.error('复制失败，请手动复制'));
-};
+  if (!prompt) return ElMessage.warning('无提示词可复制')
+  navigator.clipboard.writeText(prompt).then(() => ElMessage.success('已复制')).catch(() => ElMessage.error('复制失败'))
+}
 
-// 筛选条件变化重置分页
-watch([searchQuery, selectedStyle, sortBy], () => {
-  currentPage.value = 1;
-});
-
+watch([searchQuery, selectedStyle, sortBy], () => { currentPage.value = 1 })
 </script>
 
 <style lang="scss" scoped>
-/* 样式部分保持不变，与原代码一致 */
-.gallery-container {
-  padding: 24px;
-  max-width: 1400px;
-  margin: 0 auto;
-  
-  .admin-hint {
-    margin-bottom: 20px;
+/* ====== 页面容器：左右分栏 ====== */
+.gallery-page {
+  display: flex;
+  min-height: 100vh;
+  max-height: 100vh;
+  overflow: hidden;
+  color: var(--text-primary);
+}
+
+/* ====== 左侧边栏 ====== */
+.sidebar {
+  width: 270px;
+  flex-shrink: 0;
+  background: var(--bg-secondary);
+  border-right: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  transition: width 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+  position: relative;
+
+  &.collapsed {
+    width: 52px;
+
+    .sidebar-inner { opacity: 0; pointer-events: none; }
+    .sidebar-toggle svg { transform: rotate(180deg); }
   }
-  
-  .status-alert {
-    margin-bottom: 20px;
-  }
-  
-  .header {
+
+  .sidebar-toggle {
+    position: absolute;
+    right: -13px;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 10;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    border: 1px solid var(--border-color);
+    background: var(--bg-secondary);
+    color: var(--text-muted);
+    cursor: pointer;
     display: flex;
-    justify-content: space-between;
     align-items: center;
-    margin-bottom: 30px;
-    
-    h1 {
-      background: linear-gradient(90deg, #7B2CFF, #C76EFF);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-      background-clip: text;
-      font-size: 1.8rem;
-    }
-    
-    .header-actions {
-      display: flex;
-      gap: 15px;
-      align-items: center;
-      
-      .search-input {
-        width: 250px;
-        
-        :deep(.el-input__wrapper) {
-          background: rgba(248, 248, 248, 0.1);
-          box-shadow: none;
-          border-color: rgba(123, 44, 255, 0.3);
-        }
-        
-        :deep(.el-input__inner) {
-          color: #f8f8f8;
-          background: transparent;
-        }
-        
-        :deep(.el-input__prefix) {
-          color: #C76EFF;
-        }
-      }
-    }
-  }
-  
-  .filter-panel {
-    background: rgba(248, 248, 248, 0.05);
-    border-radius: 12px;
-    padding: 20px;
-    margin-bottom: 30px;
-    backdrop-filter: blur(8px);
-    
-    .filter-section {
-      margin-bottom: 20px;
-      
-      h3 {
-        margin-bottom: 10px;
-        color: #C76EFF;
-        font-size: 1.1rem;
-      }
-      
-      .tag-list {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 10px;
-        
-        :deep(.el-tag) {
-          cursor: pointer;
-          transition: all 0.3s ease;
-          background: rgba(248, 248, 248, 0.08);
-          color: #f8f8f8;
-          
-          &.active, &.highlight {
-            background: linear-gradient(90deg, #7B2CFF, #C76EFF);
-            color: white;
-          }
-          
-          &:hover {
-            background: rgba(123, 44, 255, 0.2);
-          }
-        }
-      }
-      
-      :deep(.el-radio) {
-        color: #f8f8f8;
-        margin-right: 20px;
-        
-        &:last-child {
-          margin-right: 0;
-        }
-      }
-      
-      :deep(.el-radio__input.is-checked .el-radio__inner) {
-        background-color: #7B2CFF;
-        border-color: #7B2CFF;
-      }
-      
-      :deep(.el-radio__input.is-checked + .el-radio__label) {
-        color: #C76EFF;
-      }
-    }
-  }
-  
-  .gallery-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-    gap: 25px;
-    margin-bottom: 30px;
-    
-    .work-card {
-      overflow: hidden;
-      border-radius: 12px;
-      background: rgba(248, 248, 248, 0.05);
-      cursor: pointer;
-      transition: all 0.3s ease;
-      
-      &:hover {
-        transform: translateY(-5px);
-        box-shadow: 0 10px 20px rgba(123, 44, 255, 0.2);
-      }
-      
-      .work-image {
-        position: relative;
-        height: 250px;
-        overflow: hidden;
-        
-        img {
-          width: 100%;
-          height: 100%;
-          object-fit: cover;
-          transition: transform 0.5s ease;
-        }
-        
-        .work-overlay {
-          position: absolute;
-          top: 0;
-          left: 0;
-          right: 0;
-          bottom: 0;
-          background: rgba(0, 0, 0, 0.5);
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          opacity: 0;
-          transition: opacity 0.3s ease;
-          
-          .work-actions {
-            display: flex;
-            gap: 10px;
-            
-            .action-btn {
-              background: rgba(248, 248, 248, 0.2);
-              color: white;
-              transition: all 0.3s ease;
-              
-              &:hover {
-                background: linear-gradient(90deg, #7B2CFF, #C76EFF);
-                transform: scale(1.1);
-              }
-              
-              .el-icon.liked {
-                color: #ffc53d;
-              }
-            }
-          }
-        }
-        
-        .work-stats {
-          position: absolute;
-          bottom: 10px;
-          left: 10px;
-          display: flex;
-          gap: 15px;
-          color: white;
-          font-size: 0.8rem;
-          opacity: 0.8;
-          
-          span {
-            display: flex;
-            align-items: center;
-            gap: 3px;
-          }
-        }
-        
-        &:hover img {
-          transform: scale(1.05);
-        }
-        
-        &:hover .work-overlay {
-          opacity: 1;
-        }
-      }
-      
-      .work-info {
-        padding: 15px;
-        
-        h3 {
-          margin-bottom: 5px;
-          color: #f8f8f8;
-          font-size: 1.1rem;
-          white-space: nowrap;
-          overflow: hidden;
-          text-overflow: ellipsis;
-        }
-        
-        .work-author {
-          color: #aaa;
-          margin-bottom: 10px;
-          font-size: 0.9rem;
-        }
-        
-        .work-tags {
-          display: flex;
-          flex-wrap: wrap;
-          gap: 5px;
-          
-          :deep(.el-tag) {
-            cursor: pointer;
-            background: rgba(123, 44, 255, 0.2);
-            color: #C76EFF;
-            border: none;
-            transition: all 0.3s ease;
-            
-            &:hover {
-              background: linear-gradient(90deg, #7B2CFF, #C76EFF);
-              color: white;
-            }
-          }
-        }
-      }
-    }
-  }
-  
-  .pagination {
-    display: flex;
     justify-content: center;
-    margin-top: 20px;
-    
-    :deep(.el-pagination) {
-      color: #f8f8f8;
-    }
-    
-    :deep(.el-pager li) {
-      color: #f8f8f8;
-      background: rgba(248, 248, 248, 0.1);
-      
-      &.active {
-        color: #C76EFF;
-        font-weight: bold;
-        background: rgba(123, 44, 255, 0.2);
-      }
-      
-      &:hover {
-        color: #C76EFF;
-      }
-    }
-    
-    :deep(.el-pagination__prev, .el-pagination__next) {
-      color: #f8f8f8;
-      background: rgba(248, 248, 248, 0.1);
-      
-      &:hover {
-        color: #C76EFF;
-        border-color: #C76EFF;
-      }
-      
-      &.is-disabled {
-        opacity: 0.5;
-      }
-    }
-    
-    :deep(.el-pagination__total) {
-      color: #f8f8f8;
-    }
-    
-    :deep(.el-pagination__sizes) :deep(.el-input__wrapper) {
-      background: rgba(248, 248, 248, 0.1);
-      
-      .el-input__inner {
-        color: #f8f8f8;
-      }
-    }
-  }
-  
-  .gradient-btn {
-    background: linear-gradient(90deg, #7B2CFF, #C76EFF);
-    color: white;
-    border: none;
-    border-radius: 24px;
-    
-    &:hover {
-      background: linear-gradient(90deg, #6A1FFF, #B65EFF);
-      color: white;
-      box-shadow: 0 4px 12px rgba(123, 44, 255, 0.4);
-    }
-    
-    &.liked {
-      background: linear-gradient(90deg, #FF6B6B, #FF9E6B);
-      
-      &:hover {
-        background: linear-gradient(90deg, #FF5252, #FF8A4C);
-      }
-    }
-    
-    &.copy-btn {
-      margin-top: 10px;
-    }
+    box-shadow: 0 2px 8px rgba(0,0,0,0.2);
+
+    &:hover { color: var(--text-primary); border-color: var(--accent-primary); }
+
+    svg { transition: transform 0.25s ease; }
   }
 }
 
-:deep(.work-detail-dialog) {
-  background: #1e1e1e;
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  
-  .el-dialog__header {
-    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-    padding: 15px 20px;
+.sidebar-inner {
+  padding: 24px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  overflow-y: auto;
+  flex: 1;
+  transition: opacity 0.2s ease;
+
+  &::-webkit-scrollbar { width: 3px; }
+  &::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.06); border-radius: 3px; }
+}
+
+.sidebar-brand {
+  h2 {
     margin: 0;
-    
-    .el-dialog__title {
-      color: #f8f8f8;
-      font-size: 1.2rem;
-    }
-    
-    .el-dialog__headerbtn .el-dialog__close {
-      color: #f8f8f8;
-    }
+    font-size: 1.25rem;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    color: var(--text-primary);
   }
-  
-  .el-dialog__body {
-    padding: 20px;
-    color: #f8f8f8;
-  }
-  
-  .work-detail {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 30px;
-    
-    .detail-image img {
-      width: 100%;
-      border-radius: 8px;
-      margin-bottom: 15px;
-    }
-    
-    .image-actions {
-      display: flex;
-      gap: 10px;
-      justify-content: center;
-    }
-    
-    .detail-info .info-header {
-      margin-bottom: 20px;
-      
-      h2 {
-        margin-bottom: 5px;
-        color: #f8f8f8;
-      }
-      
-      .author {
-        color: #C76EFF;
-        margin-bottom: 5px;
-        font-size: 1rem;
-      }
-      
-      .create-time {
-        color: #aaa;
-        font-size: 0.9rem;
-      }
-    }
-    
-    .info-stats {
-      display: flex;
-      gap: 20px;
-      margin-bottom: 20px;
-      padding-bottom: 20px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-      
-      .stat-item {
-        display: flex;
-        align-items: center;
-        gap: 5px;
-        color: #aaa;
-        
-        .el-icon {
-          color: #C76EFF;
-        }
-      }
-    }
-    
-    .info-tags {
-      margin-bottom: 20px;
-      
-      h3 {
-        margin-bottom: 10px;
-        color: #f8f8f8;
-      }
-      
-      .tags-list {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-        
-        :deep(.el-tag) {
-          cursor: pointer;
-          background: rgba(123, 44, 255, 0.2);
-          color: #C76EFF;
-          border: none;
-          
-          &:hover {
-            background: linear-gradient(90deg, #7B2CFF, #C76EFF);
-            color: white;
-          }
-        }
-      }
-    }
-    
-    .info-description, .info-prompt {
-      margin-bottom: 20px;
-      
-      h3 {
-        margin-bottom: 10px;
-        color: #f8f8f8;
-      }
-      
-      p {
-        color: #ddd;
-        line-height: 1.6;
-      }
-    }
-    
-    .info-prompt :deep(.el-textarea__inner) {
-      background: rgba(248, 248, 248, 0.05);
-      color: #f8f8f8;
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      resize: none;
-    }
+  .work-count {
+    margin-top: 3px;
+    font-size: 0.78rem;
+    color: var(--text-muted);
   }
 }
 
-@media (max-width: 968px) {
-  .gallery-container {
-    padding: 16px;
-    
-    .header {
-      flex-direction: column;
-      gap: 15px;
-      align-items: flex-start;
-      
-      .header-actions {
-        width: 100%;
-        flex-wrap: wrap;
-        
-        .search-input {
-          width: 100%;
-        }
-      }
-    }
-    
-    .gallery-grid {
-      grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
-      gap: 15px;
-    }
+.sidebar-section {
+  .section-label {
+    display: block;
+    font-size: 0.72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--accent-secondary);
+    margin-bottom: 8px;
   }
-  
-  :deep(.work-detail-dialog) {
-    width: 95% !important;
-    
-    .work-detail {
-      grid-template-columns: 1fr !important;
-    }
+}
+
+/* 搜索框 */
+.search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.search-icon {
+  position: absolute;
+  left: 10px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.search-box input {
+  width: 100%;
+  padding: 8px 32px 8px 34px;
+  border-radius: 9px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-size: 0.84rem;
+  outline: none;
+  transition: all 0.2s ease;
+  &::placeholder { color: var(--text-dim); }
+  &:focus { border-color: var(--accent-primary); box-shadow: 0 0 0 3px rgba(124,58,237,0.1); }
+}
+.clear-btn {
+  position: absolute;
+  right: 6px;
+  width: 22px; height: 22px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  &:hover { background: var(--bg-card-hover); color: var(--text-primary); }
+}
+
+/* 排序 */
+.sort-options {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.sort-item {
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  &:hover { color: var(--text-primary); background: var(--bg-card-hover); }
+  &.active {
+    color: var(--accent-primary);
+    background: rgba(124, 58, 237, 0.08);
+    font-weight: 550;
   }
+}
+
+/* 风格标签云 */
+.tag-cloud {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.tag-chip {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: var(--bg-card);
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  &:hover { color: var(--text-primary); border-color: var(--border-hover); }
+  &.active {
+    background: var(--accent-primary);
+    color: #fff;
+    border-color: var(--accent-primary);
+  }
+}
+
+/* 侧栏统计 */
+.sidebar-stats {
+  display: flex;
+  gap: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-color);
+}
+.mini-stat {
+  flex: 1;
+  text-align: center;
+  padding: 10px 6px;
+  border-radius: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+}
+.mini-stat-value {
+  display: block;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.mini-stat-label {
+  display: block;
+  font-size: 0.68rem;
+  color: var(--text-dim);
+  margin-top: 2px;
+}
+
+/* 侧栏操作 */
+.sidebar-actions {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-color);
+}
+
+/* 按钮体系 */
+.accent-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 18px;
+  border-radius: 9px;
+  border: none;
+  background: var(--accent-primary);
+  color: #fff;
+  font-size: 0.85rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  &:hover { background: #6D28D9; box-shadow: 0 4px 12px rgba(124,58,237,0.3); }
+  &.full-width { width: 100%; justify-content: center; }
+}
+
+.action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 18px;
+  border-radius: 9px;
+  border: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  &:hover { border-color: var(--border-hover); color: var(--text-primary); background: var(--bg-card-hover); }
+  &.liked { border-color: #F59E0B; color: #F59E0B; background: rgba(245,158,11,0.06); }
+}
+
+/* ====== 右侧主内容 ====== */
+.main-content {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 24px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+
+  &::-webkit-scrollbar { width: 5px; }
+  &::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.07); border-radius: 5px; }
+}
+
+/* 状态条 */
+.status-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  font-size: 0.84rem;
+  animation: slideDown 0.25s ease;
+  &.success { background: rgba(16,185,129,0.08); color: #34D399; border: 1px solid rgba(16,185,129,0.15); }
+  &.info { background: rgba(124,58,237,0.08); color: #A78BFA; border: 1px solid rgba(124,58,237,0.15); }
+  &.warning { background: rgba(245,158,11,0.08); color: #FBBF24; border: 1px solid rgba(245,158,11,0.15); }
+  span { flex: 1; }
+}
+.status-close {
+  background: none; border: none; color: inherit; font-size: 1.1rem; cursor: pointer; opacity: 0.6;
+  &:hover { opacity: 1; }
+}
+
+@keyframes slideDown {
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* 空状态 */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 60px 20px;
+  text-align: center;
+}
+.empty-icon { color: var(--text-dim); margin-bottom: 14px; }
+.empty-title { font-size: 1.05rem; font-weight: 600; color: var(--text-primary); margin-bottom: 4px; }
+.empty-desc { font-size: 0.85rem; color: var(--text-muted); }
+
+/* ====== 作品网格 ====== */
+.works-grid-wrapper { flex: 1; }
+
+.works-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 18px;
+}
+
+/* 卡片 */
+.work-card {
+  border-radius: 14px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+
+  &:hover {
+    border-color: var(--border-hover);
+    box-shadow: 0 8px 28px rgba(0,0,0,0.2);
+
+    .card-overlay { opacity: 1; }
+    .card-media img { transform: scale(1.04); }
+  }
+}
+
+.card-media {
+  position: relative;
+  background: var(--bg-primary);
+  overflow: hidden;
+
+  img {
+    display: block;
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    object-fit: cover;
+    transition: transform 0.35s ease;
+  }
+}
+
+.card-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  padding: 10px 12px;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  background: linear-gradient(180deg, rgba(0,0,0,0.45) 0%, transparent 55%);
+  pointer-events: none;
+}
+
+.overlay-type {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(0,0,0,0.5);
+  color: #fff;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.overlay-right {
+  display: flex;
+  gap: 5px;
+  pointer-events: auto;
+}
+
+.icon-sm {
+  width: 28px; height: 28px;
+  border-radius: 8px;
+  border: none;
+  background: rgba(255,255,255,0.15);
+  backdrop-filter: blur(4px);
+  color: #fff;
+  cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  transition: all 0.15s ease;
+  &:hover { background: var(--accent-primary); }
+}
+
+.media-footer {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  gap: 14px;
+  padding: 8px 12px;
+  background: linear-gradient(transparent, rgba(0,0,0,0.65));
+  color: rgba(255,255,255,0.85);
+  font-size: 0.72rem;
+  pointer-events: none;
+  span { display: flex; align-items: center; gap: 3px; }
+}
+
+/* 卡片文字 */
+.card-info {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.card-title {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.card-author {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+.card-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+.tag {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(124,58,237,0.08);
+  color: var(--accent-secondary);
+  font-size: 0.7rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  &:hover { background: rgba(124,58,237,0.16); }
+  &.tag-more { background: var(--bg-card-hover); color: var(--text-muted); cursor: default; }
+}
+
+/* ====== 详情弹窗 ====== */
+:deep(.detail-dialog) {
+  .el-dialog {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: 16px;
+    box-shadow: 0 24px 64px rgba(0,0,0,0.6);
+    overflow: hidden;
+  }
+  .el-dialog__header { padding: 18px 24px 0; margin: 0; border: none; }
+  .el-dialog__headerbtn .el-dialog__close { color: var(--text-muted); transition: color 0.15s; &:hover{color:var(--text-primary)} }
+  .el-dialog__body { padding: 16px 24px 24px; }
+}
+
+.dialog-header h3 { margin: 0; font-size: 1.1rem; font-weight: 600; color: var(--text-primary); }
+.dialog-sub { font-size: 0.78rem; color: var(--text-muted); margin-top: 3px; display: block; }
+
+.detail-body { display: flex; flex-direction: column; gap: 18px; }
+.detail-media {
+  border-radius: 12px; overflow: hidden; background: var(--bg-primary);
+  img { display: block; width: 100%; max-height: 380px; object-fit: contain; }
+}
+
+.detail-info { display: flex; flex-direction: column; gap: 16px; }
+
+.info-stats {
+  display: flex; gap: 20px;
+  .stat { display: flex; align-items: center; gap: 6px; font-size: 0.83rem; color: var(--text-muted); svg { color: var(--accent-secondary); } }
+}
+
+.info-block { .block-label { display: block; font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-dim); margin-bottom: 6px; } p { margin: 0; font-size: 0.87rem; color: var(--text-secondary); line-height: 1.6; } }
+.block-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.prompt-text {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 9px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  font-family: inherit;
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.copy-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  margin-top: 8px; padding: 6px 14px;
+  border-radius: 8px; border: 1px solid var(--border-color);
+  background: transparent; color: var(--text-muted);
+  font-size: 0.8rem; cursor: pointer;
+  transition: all 0.15s ease;
+  &:hover { border-color: var(--border-hover); color: var(--text-primary); background: var(--bg-card-hover); }
+}
+
+.detail-actions { display: flex; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border-color); }
+
+/* ====== 分页 ====== */
+.pagination-row { display: flex; justify-content: center; padding: 8px 0 4px; }
+
+/* Element Plus 覆盖 */
+:deep(.el-pagination.is-background .el-pager li:not(.is-disabled)) {
+  background: var(--bg-card); color: var(--text-secondary);
+  &.is-active { background: var(--accent-primary); color: #fff; }
+  &:hover:not(.is-active) { color: var(--accent-primary); }
+}
+:deep(.el-pagination .btn-prev),
+:deep(.el-pagination .btn-next) { background: var(--bg-card); color: var(--text-secondary); }
+
+/* ====== 响应式 ====== */
+@media (max-width: 1024px) {
+  .gallery-page { flex-direction: column; max-height: none; overflow-y: auto; }
+  .sidebar { width: 100%; border-right: none; border-bottom: 1px solid var(--border-color); }
+  .sidebar.collapsed { width: 100%; .sidebar-inner { display: none; } .sidebar-toggle { display: none; } }
+  .main-content { overflow-y: visible; padding: 20px; }
+  .works-grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+  .sidebar-stats { display: grid; grid-template-columns: repeat(3, 1fr); }
+  .sidebar-actions { margin-top: 0; padding-top: 0; border-top: none; }
+}
+
+@media (max-width: 768px) {
+  .gallery-page { padding: 0; }
+  .main-content { padding: 16px; }
+  .works-grid { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
+  .card-info { padding: 10px 12px; }
+  .card-title { font-size: 0.85rem; }
+  .card-author { font-size: 0.73rem; }
+  .media-footer { display: none; }
+  .tag-cloud { max-height: 120px; overflow-y: auto; }
+  :deep(.detail-dialog) .el-dialog { width: 96% !important; margin: 8px auto; }
 }
 
 @media (max-width: 480px) {
-  .gallery-container .gallery-grid {
-    grid-template-columns: 1fr;
-  }
-  
-  .filter-panel {
-    padding: 10px;
-    
-    .filter-section h3 {
-      font-size: 1rem;
-    }
-  }
+  .works-grid { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .card-tags { display: none; }
+  .card-footer { flex-direction: column; align-items: flex-start; gap: 6px; }
+  .card-actions { align-self: flex-end; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
 }
 </style>

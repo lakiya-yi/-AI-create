@@ -1,12 +1,13 @@
 {
-  "name": "auth-server",
+  "name": "lightweight-ai-pioneer-desktop",
   "version": "1.0.0",
-  "main": "server.js",
+  "main": "electron-main.js",
   "dependencies": {
     "axios": "^1.11.0",
     "cookie-parser": "^1.4.6",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
+    "electron-updater": "^6.8.9",
     "express": "^4.18.2",
     "express-session": "^1.17.3",
     "http-error": "^0.0.6",
@@ -17,6 +18,14 @@
     "router": "^2.2.0"
   },
   "scripts": {
-    "start": "node server.js"
+    "clean:dist": "node -e \"const fs=require('fs'); ['dist\\\\win-unpacked','dist\\\\win-unpacked.tmp'].forEach(p=>fs.rmSync(p,{recursive:true,force:true}));\"",
+    "start": "node server.js",
+    "desktop": "electron .",
+    "pack": "npm run clean:dist && electron-builder --dir",
+    "dist": "npm run clean:dist && electron-builder --publish never"
+  },
+  "devDependencies": {
+    "electron": "^42.3.3",
+    "electron-builder": "^26.15.0"
   }
 }

@@ -5,6 +5,7 @@ const axios = require('axios');
 const OpenAI = require('openai');
 const conn = require('../conn.js');
 const aiConfig = require('../config/ai.js');
+const { getUploadsDir } = require('../runtime-paths');
 
 const router = express.Router();
 
@@ -234,10 +235,7 @@ function canProviderReachUrl(value = '') {
 }
 
 async function persistDataUrlMedia(dataUrl, extensionHint = 'png') {
-  const uploadDir = path.join(__dirname, '../uploads');
-  if (!fs.existsSync(uploadDir)) {
-    fs.mkdirSync(uploadDir, { recursive: true });
-  }
+  const uploadDir = getUploadsDir();
 
   const match = String(dataUrl).match(/^data:(.+?);base64,(.+)$/);
   if (!match) {
@@ -327,10 +325,7 @@ function normalizeTags(tags) {
 }
 
 async function persistRemoteMedia(mediaUrl, extensionHint) {
-  const uploadDir = path.join(__dirname, '../uploads');
-  if (!fs.existsSync(uploadDir)) {
-    fs.mkdirSync(uploadDir, { recursive: true });
-  }
+  const uploadDir = getUploadsDir();
 
   const extension = extensionHint || 'bin';
   const fileName = `${Date.now()}_${Math.floor(Math.random() * 10000)}.${extension}`;
@@ -352,7 +347,7 @@ async function persistRemoteMedia(mediaUrl, extensionHint) {
   return {
     fileName,
     filePath,
-    publicUrl: `http://localhost:3000/uploads/${fileName}`,
+    publicUrl: `${aiConfig.publicAppBaseURL}/uploads/${fileName}`,
   };
 }
 
@@ -430,16 +425,22 @@ async function updateKeywordStats(prompt) {
   }
 }
 
-async function queryChatHistory(question) {
+async function queryChatHistory(userId, question) {
   const rows = await queryAsync(
     `
-      SELECT *
+      SELECT
+        MAX(id) AS id,
+        conversation_id,
+        MAX(question) AS question,
+        MAX(answer) AS answer,
+        MAX(created_at) AS created_at
       FROM ai_chat_history
-      WHERE question = ?
-      ORDER BY datetime(created_at) DESC
+      WHERE user_id = ? AND question = ?
+      GROUP BY conversation_id
+      ORDER BY datetime(MAX(created_at)) DESC
       LIMIT 1
     `,
-    [question]
+    [userId, question]
   );
 
   return rows[0] || null;
@@ -463,23 +464,24 @@ async function getRecentChatHistory(userId, limit = 5) {
 async function saveChatHistory(user, question, answer) {
   const userId = user.id;
   const createdAt = new Date().toISOString();
+  const conversationId = `${userId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
   await queryAsync(
     `
       INSERT INTO ai_chat_history
-      (user_id, question, answer, content, role, created_at)
-      VALUES (?, ?, ?, ?, ?, ?)
+      (user_id, conversation_id, question, answer, content, role, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
     `,
-    [userId, question, answer, question, 'user', createdAt]
+    [userId, conversationId, question, answer, question, 'user', createdAt]
   );
 
   await queryAsync(
     `
       INSERT INTO ai_chat_history
-      (user_id, question, answer, content, role, created_at)
-      VALUES (?, ?, ?, ?, ?, ?)
+      (user_id, conversation_id, question, answer, content, role, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
     `,
-    [userId, null, answer, answer, 'assistant', createdAt]
+    [userId, conversationId, null, answer, answer, 'assistant', createdAt]
   );
 }
 
@@ -863,7 +865,7 @@ router.get('/chat/query/:question', async (req, res) => {
       });
     }
 
-    const history = await queryChatHistory(question);
+      const history = await queryChatHistory(req.session.user.id, question);
     if (history?.answer) {
       req.session.chat = history.answer;
       return res.json({
@@ -921,7 +923,7 @@ router.get('/chat/stream/:question', async (req, res) => {
       return;
     }
 
-    const history = await queryChatHistory(question);
+    const history = await queryChatHistory(req.session.user.id, question);
     if (history?.answer) {
       res.write(`data: ${JSON.stringify({ content: history.answer })}\n\n`);
       res.write('data: [DONE]\n\n');
@@ -1104,10 +1106,16 @@ router.get('/history', async (req, res) => {
   try {
     const data = await queryAsync(
       `
-        SELECT *
+        SELECT
+          MAX(id) AS id,
+          conversation_id,
+          MAX(question) AS question,
+          MAX(answer) AS answer,
+          MAX(created_at) AS created_at
         FROM ai_chat_history
         WHERE user_id = ?
-        ORDER BY datetime(created_at) DESC
+        GROUP BY conversation_id
+        ORDER BY datetime(MAX(created_at)) DESC
       `,
       [req.session.user.id]
     );
@@ -1116,10 +1124,11 @@ router.get('/history', async (req, res) => {
       success: true,
       data: data.map((item) => ({
         id: item.id,
-        role: item.role,
+        conversation_id: item.conversation_id,
+        role: 'conversation',
         question: item.question,
         answer: item.answer,
-        content: item.content || item.question || item.answer,
+        content: item.question || item.answer,
         created_at: item.created_at,
         create_time: item.created_at,
       })),

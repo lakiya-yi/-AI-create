@@ -1,13 +1,10 @@
 require('dotenv').config();
 
-const fs = require('fs');
 const path = require('path');
 const { DatabaseSync } = require('node:sqlite');
+const { getDataDir } = require('./runtime-paths');
 
-const dataDir = path.join(__dirname, 'data');
-if (!fs.existsSync(dataDir)) {
-  fs.mkdirSync(dataDir, { recursive: true });
-}
+const dataDir = getDataDir();
 
 const dbPath = process.env.SQLITE_PATH || path.join(dataDir, 'app.db');
 const db = new DatabaseSync(dbPath);
@@ -96,6 +93,7 @@ async function initializeDatabase() {
     CREATE TABLE IF NOT EXISTS ai_chat_history (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL,
+      conversation_id TEXT,
       question TEXT,
       answer TEXT,
       content TEXT,
@@ -134,6 +132,7 @@ async function initializeDatabase() {
   await ensureColumn('works', 'likes', 'ALTER TABLE works ADD COLUMN likes INTEGER NOT NULL DEFAULT 0');
   await ensureColumn('works', 'views', 'ALTER TABLE works ADD COLUMN views INTEGER NOT NULL DEFAULT 0');
   await ensureColumn('works', 'downloads', 'ALTER TABLE works ADD COLUMN downloads INTEGER NOT NULL DEFAULT 0');
+  await ensureColumn('ai_chat_history', 'conversation_id', 'ALTER TABLE ai_chat_history ADD COLUMN conversation_id TEXT');
 
   await queryAsync(`
     UPDATE users
