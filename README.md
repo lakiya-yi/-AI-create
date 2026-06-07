@@ -1,17 +1,18 @@
-# 轻量AI创作平台
+# 轻量AI创作平台 (Lightweight AI Pioneer)
 
 ## 项目简介
 
-轻量AI创作平台是一个基于 Vue 3 和 Express 的全栈AI应用，提供AI绘画、AI视频生成和AI对话交流功能。该项目采用前后端分离架构，部署简单，适合学生毕业设计或二次开发。
+轻量AI创作平台是一个基于 **Vue 3** + **Express** + **SQLite** 的全栈AI应用，提供AI绘画、AI视频生成和AI对话交流功能。支持 **浏览器端** 和 **Electron桌面端** 两种运行方式，部署简单，适合学生毕业设计或二次开发。
 
 主要功能包括：
 - **AI图像生成**（文生图、图生图）
-- **AI视频生成**（文生视频、图生视频）
-- **AI对话交流**（支持流式输出、上下文记忆）
+- **AI视频生成**（文生视频、图生视频，异步任务轮询）
+- **AI对话交流**（支持流式 SSE 输出、上下文记忆）
 - **作品展示与管理**（图片/视频作品广场、个人作品管理）
 - **用户权限系统**（普通用户/管理员角色）
-- **智能推荐**（基于用户行为的作品推荐）
-- **数据统计**（关键词统计、作品热度分析）
+- **智能推荐**（基于标签的个性化推荐，匿名用户热度推荐）
+- **数据统计**（关键词热度、平台数据统计看板）
+- **桌面应用**（Electron 封装，支持 Windows 安装包与自动更新）
 
 ## 技术架构
 
@@ -27,15 +28,18 @@
 
 ### 后端技术栈
 - Node.js + Express.js
-- MySQL 数据库
+- **SQLite**（默认，零配置，`node:sqlite` 内置驱动）
+- MySQL（可选，提供 `optimized_database.sql` 初始化脚本）
 - OpenAI SDK（兼容 Agnes AI / 火山方舟等 OpenAI 格式 API）
-- Express-Session 身份认证
+- Express-Session 身份认证（Cookie 机制，1 天有效期）
 - Multer 文件上传（图片/视频持久化存储）
 - dotenv 环境变量管理
+- **Electron** 42.x（桌面应用壳）
+- **electron-builder** + **electron-updater**（打包与自动更新）
 
 ### 数据库设计
 - `users` — 用户信息表
-- `works` — AI 作品表（支持图片/视频）
+- `works` — AI 作品表（图片/视频，支持标签与公开状态）
 - `ai_chat_history` — AI 对话历史表
 - `keywords_stats` — 关键词统计表
 - `work_views` — 作品浏览记录表
@@ -84,49 +88,59 @@
 
 ```
 lightweight-ai-pioneer/
-├── client/                    # 前端项目
+├── client/                        # 前端项目 (Vue 3 + Vite)
 │   ├── src/
-│   │   ├── api/               # API 接口封装
-│   │   ├── router/            # 路由配置
-│   │   ├── stores/            # Pinia 状态管理
-│   │   ├── views/             # 页面组件
-│   │   │   ├── Admin.vue      # 管理后台
-│   │   │   ├── Chat.vue       # AI 对话
-│   │   │   ├── Create.vue     # AI 创作中心
-│   │   │   ├── Gallery.vue    # 作品广场
-│   │   │   ├── Login.vue      # 登录/注册
-│   │   │   └── MyWorks.vue    # 我的作品
-│   │   ├── App.vue            # 根组件
-│   │   ├── Layout.vue         # 布局组件
-│   │   └── main.js            # 入口文件
+│   │   ├── api/                   # API 接口封装 (Axios)
+│   │   ├── router/                # Vue Router 路由配置 + 鉴权守卫
+│   │   ├── stores/                # Pinia 状态管理
+│   │   ├── views/                 # 页面组件
+│   │   │   ├── Admin.vue          # 管理后台 (ECharts 统计)
+│   │   │   ├── Chat.vue           # AI 对话 (SSE 流式输出)
+│   │   │   ├── Create.vue         # AI 创作中心
+│   │   │   ├── Gallery.vue        # 作品广场
+│   │   │   ├── Login.vue          # 登录/注册
+│   │   │   └── MyWorks.vue        # 我的作品
+│   │   ├── App.vue                # 根组件 (暗色主题 CSS 变量系统)
+│   │   ├── Layout.vue             # 侧边栏布局组件
+│   │   └── main.js                # 入口文件
 │   ├── index.html
 │   ├── package.json
-│   └── vite.config.js         # Vite 配置
+│   └── vite.config.js             # Vite 配置 (代理 /api → :3000)
 │
-├── backen/                    # 后端项目
+├── backen/                        # 后端项目 (Express + SQLite)
 │   ├── config/
-│   │   └── ai.js              # AI API 配置
+│   │   └── ai.js                  # AI 模型配置 (baseURL, apiKey, model name)
 │   ├── data/
-│   │   └── app.db             # SQLite 数据库（开发用）
+│   │   └── app.db                 # SQLite 数据库 (自动创建)
 │   ├── router/
-│   │   ├── index.js           # 用户/作品/管理 API 路由
-│   │   └── image.js           # AI 生成/对话 API 路由
-│   ├── uploads/               # 上传文件存储目录
-│   ├── .env                   # 环境变量配置
-│   ├── conn.js                # 数据库连接
-│   ├── package.json
-│   └── server.js              # 服务入口
+│   │   ├── index.js               # 用户/作品/管理 API 路由
+│   │   └── image.js               # AI 生成/对话 API 路由
+│   ├── views/                     # 前端构建产物 (生产环境)
+│   │   ├── index.html
+│   │   └── assets/
+│   ├── uploads/                   # 上传文件存储目录
+│   ├── dist/                      # Electron 打包输出
+│   │   └── win-unpacked/
+│   │       └── Lightweight AI Pioneer.exe
+│   ├── .env                       # 环境变量配置
+│   ├── conn.js                    # SQLite 数据库连接 + Schema 迁移 + 种子数据
+│   ├── runtime-paths.js           # Electron 环境路径解析
+│   ├── server.js                  # Express 服务入口
+│   ├── electron-main.js           # Electron 主进程 (窗口/自动更新)
+│   ├── electron-preload.js        # 上下文桥接 (IPC)
+│   ├── electron-builder.yml       # 打包配置 (NSIS, appId, 自动更新)
+│   └── package.json
 │
-├── optimized_database.sql     # MySQL 数据库初始化脚本
-├── LICENSE
+├── optimized_database.sql         # MySQL 数据库初始化脚本
+├── LICENSE                        # Apache License 2.0
 └── README.md
 ```
 
 ## 安装部署
 
 ### 环境要求
-- Node.js v22.18.0+
-- MySQL 5.7+（或使用内置 SQLite）
+- Node.js 18+（推荐 v22）
+- SQLite（Node.js 内置，无需额外安装）
 - Agnes AI / 火山方舟 / 其他 OpenAI 格式 API Key
 
 ### 1. 克隆项目
@@ -138,36 +152,15 @@ cd lightweight-ai-pioneer
 
 ### 2. 数据库初始化
 
-**方式一：MySQL（推荐生产环境）**
+项目使用 **SQLite**（`node:sqlite` 内置驱动），首次启动时自动在 `backen/data/app.db` 创建 Schema 并填充种子数据，**无需手动配置数据库**。
 
-1. 创建 MySQL 数据库：
-   ```sql
-   CREATE DATABASE ai_drawing CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-   ```
-
-2. 执行初始化脚本：
-   ```bash
-   mysql -u root -p ai_drawing < optimized_database.sql
-   ```
-
-3. 配置数据库连接：编辑 `backen/.env` 文件
-
-**方式二：SQLite（开发测试）**
-
-项目已内置 SQLite 支持，无需额外配置。
+如需参考或迁移至 MySQL，提供了 `optimized_database.sql` 作为 MySQL Schema 参考脚本（需自行实现 MySQL 适配）。
 
 ### 3. 配置 AI API
 
 编辑 `backen/.env` 文件：
 
 ```env
-# 数据库配置（MySQL）
-DB_HOST=localhost
-DB_USER=root
-DB_PASSWORD=你的密码
-DB_DATABASE=ai_drawing
-DB_CONNECTION_LIMIT=10
-
 # AI API 配置
 AI_BASE_URL=https://apihub.agnes-ai.com/v1
 AI_API_KEY=sk-你的API密钥
@@ -178,7 +171,7 @@ AI_VIDEO_MODEL=agnes-video-v2.0
 
 > 支持的 AI 服务商：Agnes AI、火山方舟、OpenAI 及任何兼容 OpenAI API 格式的服务商。
 
-### 4. 后端部署
+### 4. 启动后端服务
 
 ```bash
 cd backen
@@ -188,7 +181,7 @@ npm start
 
 后端服务默认运行在 `http://localhost:3000`
 
-### 5. 前端部署
+### 5. 启动前端开发服务器
 
 ```bash
 cd client
@@ -205,7 +198,23 @@ cd client
 npm run build
 ```
 
-构建产物位于 `client/dist/` 目录，可部署到任意静态服务器。
+构建产物位于 `client/dist/`，可部署到任意静态服务器。也可将构建产物复制到 `backen/views/`，由 Express 直接托管。
+
+### 7. 启动桌面应用（Electron）
+
+```bash
+cd backen
+npm run desktop         # 开发模式启动 Electron
+```
+
+打包为 Windows 安装包：
+
+```bash
+cd backen
+npm run dist            # 使用 electron-builder 打包
+```
+
+打包产物位于 `backen/dist/`，支持自动更新（需配置更新服务器地址）。
 
 ## 使用说明
 
@@ -314,8 +323,4 @@ npm run build
 
 ## 许可证
 
-MIT License
-
-## 联系方式
-
-如有问题，请提交 Issue 或联系项目维护者。
+Apache License 2.0
