@@ -1,8 +1,8 @@
 <template>
   <div class="admin-container">
     <h1 class="admin-title">管理后台</h1>
-    
-    <div class="stats-cards">
+
+    <section class="stats-cards">
       <el-card class="glass-card stat-card">
         <div class="stat-content">
           <div class="stat-icon">
@@ -10,11 +10,11 @@
           </div>
           <div class="stat-info">
             <h3>用户总数</h3>
-            <p class="stat-number">{{ userCount || '加载中...' }}</p>
+            <p class="stat-number">{{ userCount ?? '--' }}</p>
           </div>
         </div>
       </el-card>
-      
+
       <el-card class="glass-card stat-card">
         <div class="stat-content">
           <div class="stat-icon">
@@ -22,160 +22,267 @@
           </div>
           <div class="stat-info">
             <h3>作品总数</h3>
-            <p class="stat-number">{{ workCount || '加载中...' }}</p>
+            <p class="stat-number">{{ workCount ?? '--' }}</p>
           </div>
         </div>
       </el-card>
-      
+
       <el-card class="glass-card stat-card">
         <div class="stat-content">
           <div class="stat-icon">
             <el-icon><TrendCharts /></el-icon>
           </div>
           <div class="stat-info">
-            <h3>今日生成</h3>
-            <p class="stat-number">{{ todayCount || '加载中...' }}</p>
+            <h3>今日新增</h3>
+            <p class="stat-number">{{ todayCount ?? '--' }}</p>
           </div>
         </div>
       </el-card>
-    </div>
-    
-    <div class="admin-content">
-      <el-card class="glass-card">
+    </section>
+
+    <section class="admin-grid">
+      <el-card class="glass-card panel-card">
         <template #header>
           <div class="card-header">
-            <h3>用户管理</h3>
+            <div>
+              <h3>用户管理</h3>
+              <p>查看、编辑和删除平台用户</p>
+            </div>
             <div class="header-actions">
               <el-button class="gradient-btn" @click="handleAddUser">
                 <el-icon><Plus /></el-icon>
                 添加用户
               </el-button>
-              <el-button class="gradient-btn" @click="refreshUsers">
+              <el-button @click="refreshUsers">
                 <el-icon><Refresh /></el-icon>
                 刷新
               </el-button>
             </div>
           </div>
         </template>
-        
-        <!-- 加载状态 -->
-        <el-skeleton v-if="isLoading" :rows="5" style="width: 100%" />
-        
-        <!-- 错误提示 -->
-        <el-alert 
-          v-if="loadError" 
-          title="加载失败" 
-          message="无法获取用户数据，请稍后重试" 
-          type="error" 
-          show-icon 
-          class="error-alert"
-          @close="loadError = false"
+
+        <el-alert
+          v-if="loadError"
+          title="用户列表加载失败"
+          type="error"
+          show-icon
+          class="panel-alert"
         />
-        
-        <el-table 
-          v-else 
-          :data="users" 
-          style="width: 100%"
+
+        <el-table
+          v-loading="isLoading"
+          :data="users"
           border
-          :cell-style="tableCellStyle"
-          :header-cell-style="tableHeaderStyle"
-          :row-class-name="tableRowClassName"
+          class="admin-table"
+          empty-text="暂无用户数据"
         >
-          <el-table-column prop="id" label="ID" width="80" />
-          <el-table-column prop="username" label="用户名" width="150">
-            <template #default="scope">
-              <el-input
-                v-if="scope.row.isEditing"
-                v-model="scope.row.username"
-                size="small"
-                :disabled="scope.row.id === 1"
-              ></el-input>
-              <span v-else>{{ scope.row.username }}</span>
+          <el-table-column prop="id" label="ID" width="72" />
+          <el-table-column prop="username" label="用户名" min-width="140">
+            <template #default="{ row }">
+              <el-input v-if="row.isEditing" v-model="row.username" size="small" />
+              <span v-else>{{ row.username }}</span>
             </template>
           </el-table-column>
-          <el-table-column prop="email" label="邮箱">
-            <template #default="scope">
-              <el-input
-                v-if="scope.row.isEditing"
-                v-model="scope.row.email"
-                size="small"
-                :disabled="scope.row.id === 1"
-              ></el-input>
-              <span v-else>{{ scope.row.email }}</span>
+          <el-table-column prop="email" label="邮箱" min-width="180">
+            <template #default="{ row }">
+              <el-input v-if="row.isEditing" v-model="row.email" size="small" />
+              <span v-else>{{ row.email || '--' }}</span>
             </template>
           </el-table-column>
           <el-table-column prop="role" label="角色" width="120">
-            <template #default="scope">
-              <el-select
-                v-if="scope.row.isEditing"
-                v-model="scope.row.role"
-                size="small"
-                :disabled="scope.row.id === 1"
-              >
-                <el-option label="管理员" value="admin"></el-option>
-                <el-option label="用户" value="user"></el-option>
+            <template #default="{ row }">
+              <el-select v-if="row.isEditing" v-model="row.role" size="small">
+                <el-option label="管理员" value="admin" />
+                <el-option label="用户" value="user" />
               </el-select>
-              <span v-else>{{ scope.row.role === 'admin' ? '管理员' : '用户' }}</span>
+              <el-tag v-else :type="row.role === 'admin' ? 'danger' : 'info'">
+                {{ row.role === 'admin' ? '管理员' : '用户' }}
+              </el-tag>
             </template>
           </el-table-column>
-          <el-table-column prop="created_at" label="注册时间" width="180" />
-          <el-table-column label="操作" width="220">
-            <template #default="scope">
-              <div v-if="scope.row.isEditing">
-                <el-button 
-                  size="small" 
-                  type="success" 
-                  @click="handleSave(scope.row)"
-                  :disabled="scope.row.id === 1"
-                >
-                  <el-icon><Check /></el-icon>保存
-                </el-button>
-                <el-button 
-                  size="small" 
-                  @click="handleCancel(scope.row)"
-                >
-                  <el-icon><Close /></el-icon>取消
-                </el-button>
+          <el-table-column prop="created_at" label="注册时间" min-width="170" />
+          <el-table-column label="操作" width="200" fixed="right">
+            <template #default="{ row }">
+              <div class="row-actions">
+                <template v-if="row.isEditing">
+                  <el-button size="small" type="success" @click="handleSave(row)">保存</el-button>
+                  <el-button size="small" @click="handleCancel(row)">取消</el-button>
+                </template>
+                <template v-else>
+                  <el-button size="small" @click="handleEdit(row)">编辑</el-button>
+                  <el-button size="small" type="danger" @click="handleDelete(row)">删除</el-button>
+                </template>
               </div>
-              <div v-else>
-                <el-button 
-                  size="small" 
-                  @click="handleEdit(scope.row)"
-                  :disabled="scope.row.id === 1"
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-card>
+
+      <el-card class="glass-card panel-card">
+        <template #header>
+          <div class="card-header">
+            <div>
+              <h3>公开媒体管理</h3>
+              <p>管理员可管理用户已公开的视频和图片</p>
+            </div>
+            <el-button @click="fetchPublicWorks">
+              <el-icon><Refresh /></el-icon>
+              刷新
+            </el-button>
+          </div>
+        </template>
+
+        <div class="toolbar">
+          <el-input
+            v-model="workKeyword"
+            placeholder="搜索标题、描述、标签、作者"
+            clearable
+            class="toolbar-search"
+            @keyup.enter="fetchPublicWorks"
+          />
+          <el-radio-group v-model="workMediaType" @change="fetchPublicWorks">
+            <el-radio-button label="all">全部</el-radio-button>
+            <el-radio-button label="image">图片</el-radio-button>
+            <el-radio-button label="video">视频</el-radio-button>
+          </el-radio-group>
+          <el-button type="primary" plain @click="fetchPublicWorks">查询</el-button>
+        </div>
+
+        <el-table
+          v-loading="worksLoading"
+          :data="publicWorks"
+          border
+          class="admin-table"
+          empty-text="暂无公开媒体"
+        >
+          <el-table-column label="预览" width="120">
+            <template #default="{ row }">
+              <div class="media-preview">
+                <img
+                  v-if="row.media_type !== 'video'"
+                  :src="row.image || row.image_url"
+                  :alt="row.title"
+                />
+                <video
+                  v-else
+                  :src="row.video || row.video_url"
+                  muted
+                  preload="metadata"
+                ></video>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column prop="title" label="作品信息" min-width="220">
+            <template #default="{ row }">
+              <div class="work-meta">
+                <div class="work-title">{{ row.title || '未命名作品' }}</div>
+                <div class="work-sub">
+                  <span>{{ row.authorName || '未知作者' }}</span>
+                  <span>{{ row.media_type === 'video' ? '视频' : '图片' }}</span>
+                </div>
+                <div class="work-desc">{{ row.description || row.prompt || '--' }}</div>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="标签" min-width="180">
+            <template #default="{ row }">
+              <div class="tag-list">
+                <el-tag v-for="tag in (row.tags || []).slice(0, 3)" :key="`${row.id}-${tag}`" size="small">
+                  {{ tag }}
+                </el-tag>
+                <span v-if="!row.tags || !row.tags.length" class="muted">--</span>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column prop="created_at" label="发布时间" min-width="170" />
+          <el-table-column label="状态" width="110">
+            <template #default="{ row }">
+              <el-tag :type="row.is_public ? 'success' : 'info'">
+                {{ row.is_public ? '公开中' : '已下架' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="220" fixed="right">
+            <template #default="{ row }">
+              <div class="row-actions">
+                <el-button
+                  size="small"
+                  type="warning"
+                  plain
+                  @click="toggleVisibility(row)"
                 >
-                  <el-icon><Edit /></el-icon>编辑
+                  {{ row.is_public ? '下架' : '公开' }}
                 </el-button>
-                <el-button 
-                  size="small" 
-                  type="danger" 
-                  @click="handleDelete(scope.row)"
-                  :disabled="scope.row.id === 1"
+                <el-button
+                  size="small"
+                  type="danger"
+                  plain
+                  @click="removePublicWork(row)"
                 >
-                  <el-icon><Delete /></el-icon>删除
+                  删除
                 </el-button>
               </div>
             </template>
           </el-table-column>
         </el-table>
       </el-card>
-    </div>
+    </section>
 
-    <!-- 添加用户弹窗 -->
-    <el-dialog title="添加新用户" v-model="showAddDialog" width="400px">
-      <el-form :model="newUser" label-width="80px">
-        <el-form-item label="用户名" prop="username" :rules="[{ required: true, message: '请输入用户名' }]">
-          <el-input v-model="newUser.username"></el-input>
+    <section class="charts-section">
+      <div class="charts-grid">
+        <el-card class="glass-card chart-card" v-loading="chartLoading">
+          <template #header>
+            <div class="card-header compact">
+              <h3>用户注册趋势</h3>
+              <span>近30天</span>
+            </div>
+          </template>
+          <div ref="userTrendRef" class="chart-container"></div>
+        </el-card>
+        <el-card class="glass-card chart-card" v-loading="chartLoading">
+          <template #header>
+            <div class="card-header compact">
+              <h3>作品创建趋势</h3>
+              <span>近30天</span>
+            </div>
+          </template>
+          <div ref="workTrendRef" class="chart-container"></div>
+        </el-card>
+        <el-card class="glass-card chart-card" v-loading="chartLoading">
+          <template #header>
+            <div class="card-header compact">
+              <h3>媒体类型分布</h3>
+            </div>
+          </template>
+          <div ref="mediaTypeRef" class="chart-container"></div>
+        </el-card>
+        <el-card class="glass-card chart-card" v-loading="chartLoading">
+          <template #header>
+            <div class="card-header compact">
+              <h3>热门关键词</h3>
+              <span>Top 10</span>
+            </div>
+          </template>
+          <div ref="keywordRef" class="chart-container"></div>
+        </el-card>
+      </div>
+    </section>
+
+    <el-dialog v-model="showAddDialog" title="添加用户" width="420px">
+      <el-form :model="newUser" label-width="72px">
+        <el-form-item label="用户名">
+          <el-input v-model="newUser.username" />
         </el-form-item>
-        <el-form-item label="邮箱" prop="email" :rules="[{ required: true, message: '请输入邮箱' }, { type: 'email', message: '请输入正确邮箱格式' }]">
-          <el-input v-model="newUser.email"></el-input>
+        <el-form-item label="邮箱">
+          <el-input v-model="newUser.email" />
         </el-form-item>
-        <el-form-item label="密码" prop="password" :rules="[{ required: true, message: '请输入密码' }, { min: 6, message: '密码长度不能少于6位' }]">
-          <el-input v-model="newUser.password" type="password"></el-input>
+        <el-form-item label="密码">
+          <el-input v-model="newUser.password" type="password" show-password />
         </el-form-item>
         <el-form-item label="角色">
           <el-select v-model="newUser.role">
-            <el-option label="管理员" value="admin"></el-option>
-            <el-option label="用户" value="user"></el-option>
+            <el-option label="管理员" value="admin" />
+            <el-option label="用户" value="user" />
           </el-select>
         </el-form-item>
       </el-form>
@@ -188,252 +295,329 @@
 </template>
 
 <script setup>
-import { ref, onMounted, reactive, toRefs } from 'vue'
+import { nextTick, onMounted, onUnmounted, reactive, ref, toRefs } from 'vue'
 import { useRouter } from 'vue-router'
-import { User, Picture, TrendCharts, Edit, Delete, Check, Close, Plus, Refresh } from '@element-plus/icons-vue'
+import { Check, Close, Delete, Edit, Picture, Plus, Refresh, TrendCharts, User } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import axios from 'axios'
+import * as echarts from 'echarts'
 
-// 自定义深拷贝函数
-const deep = (obj) => {
-  // 处理基本类型和null
-  if (obj === null || typeof obj !== 'object') {
-    return obj
-  }
-  
-  // 处理数组
-  if (Array.isArray(obj)) {
-    return obj.map(item => deep(item))
-  }
-  
-  // 处理对象
-  const newObj = {}
-  Object.keys(obj).forEach(key => {
-    newObj[key] = deep(obj[key])
-  })
-  return newObj
-}
+const router = useRouter()
 
-// 表格样式函数
-const tableCellStyle = () => {
-  return {
-    backgroundColor: 'rgba(18, 18, 18, 0.8)',
-    color: '#e0e0e0', // 更亮的文字颜色提高可读性
-    fontSize: '14px',
-    borderColor: 'rgba(123, 44, 255, 0.15)'
-  }
-}
-
-const tableHeaderStyle = () => {
-  return {
-    backgroundColor: 'rgba(123, 44, 255, 0.15)',
-    color: '#C76EFF',
-    fontSize: '14px',
-    fontWeight: 'bold',
-    borderColor: 'rgba(123, 44, 255, 0.25)'
-  }
-}
-
-const tableRowClassName = ({ rowIndex }) => {
-  // 隔行变色效果
-  return rowIndex % 2 === 0 ? 'table-row-even' : 'table-row-odd'
-}
-
-// 状态管理
 const state = reactive({
   users: [],
   userCount: null,
   workCount: null,
   todayCount: null,
-  isLoading: true,
+  isLoading: false,
   loadError: false,
   showAddDialog: false,
   newUser: {
     username: '',
     email: '',
     password: '',
-    role: 'user'
-  }
+    role: 'user',
+  },
 })
 
 const { users, userCount, workCount, todayCount, isLoading, loadError, showAddDialog, newUser } = toRefs(state)
-const router = useRouter()
-// 用于保存原始数据，以便取消编辑时恢复
 const originalUsers = ref([])
 
-// 页面加载时获取数据
-onMounted(() => {
-  fetchStats()    // 获取统计数据
-  fetchUsers()    // 获取用户列表
-})
+const publicWorks = ref([])
+const worksLoading = ref(false)
+const workKeyword = ref('')
+const workMediaType = ref('all')
 
-// 获取统计数据
-const fetchStats = async () => {
+const userTrendRef = ref(null)
+const workTrendRef = ref(null)
+const mediaTypeRef = ref(null)
+const keywordRef = ref(null)
+const chartLoading = ref(false)
+let chartInstances = []
+let resizeHandler = null
+
+const deepClone = (value) => JSON.parse(JSON.stringify(value))
+
+function disposeCharts() {
+  chartInstances.forEach((chart) => chart.dispose())
+  chartInstances = []
+}
+
+function createChart(el, option) {
+  if (!el) return
+  const chart = echarts.init(el)
+  chart.setOption(option)
+  chartInstances.push(chart)
+}
+
+function getChartTheme() {
+  return {
+    textColor: '#64748b',
+    axisLineColor: 'rgba(148, 163, 184, 0.24)',
+    splitLineColor: 'rgba(148, 163, 184, 0.14)',
+    accent: '#0f766e',
+    accentLight: '#14b8a6',
+    cyan: '#0891b2',
+    orange: '#ea580c',
+    rose: '#e11d48',
+  }
+}
+
+function buildTrendOption(dates, counts, label) {
+  const t = getChartTheme()
+  return {
+    tooltip: { trigger: 'axis' },
+    grid: { left: 36, right: 18, top: 20, bottom: 28 },
+    xAxis: {
+      type: 'category',
+      data: dates,
+      boundaryGap: false,
+      axisLabel: { color: t.textColor, fontSize: 10, formatter: (value) => value.slice(5) },
+      axisLine: { lineStyle: { color: t.axisLineColor } },
+      axisTick: { show: false },
+    },
+    yAxis: {
+      type: 'value',
+      minInterval: 1,
+      axisLabel: { color: t.textColor, fontSize: 10 },
+      splitLine: { lineStyle: { color: t.splitLineColor } },
+    },
+    series: [{
+      name: label,
+      type: 'line',
+      smooth: true,
+      symbol: 'none',
+      data: counts,
+      lineStyle: { color: t.accent, width: 2.5 },
+      areaStyle: {
+        color: {
+          type: 'linear',
+          x: 0,
+          y: 0,
+          x2: 0,
+          y2: 1,
+          colorStops: [
+            { offset: 0, color: 'rgba(15, 118, 110, 0.28)' },
+            { offset: 1, color: 'rgba(15, 118, 110, 0.03)' },
+          ],
+        },
+      },
+    }],
+  }
+}
+
+function buildPieOption(data) {
+  const t = getChartTheme()
+  return {
+    tooltip: { trigger: 'item' },
+    legend: { bottom: 0, textStyle: { color: t.textColor } },
+    series: [{
+      type: 'pie',
+      radius: ['42%', '68%'],
+      center: ['50%', '42%'],
+      data: data.map((item, index) => ({
+        ...item,
+        itemStyle: {
+          color: [t.accent, t.cyan, t.orange, t.rose][index % 4],
+        },
+      })),
+      label: { color: t.textColor, fontSize: 11 },
+    }],
+  }
+}
+
+function buildBarOption(names, values) {
+  const t = getChartTheme()
+  return {
+    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+    grid: { left: 10, right: 40, top: 12, bottom: 12 },
+    xAxis: {
+      type: 'value',
+      minInterval: 1,
+      axisLabel: { color: t.textColor, fontSize: 10 },
+      splitLine: { lineStyle: { color: t.splitLineColor } },
+    },
+    yAxis: {
+      type: 'category',
+      data: names,
+      inverse: true,
+      axisLabel: { color: t.textColor, fontSize: 11 },
+      axisTick: { show: false },
+      axisLine: { show: false },
+    },
+    series: [{
+      type: 'bar',
+      barMaxWidth: 18,
+      data: values.map((value) => ({
+        value,
+        itemStyle: {
+          color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [
+            { offset: 0, color: '#0f766e' },
+            { offset: 1, color: '#14b8a6' },
+          ]),
+        },
+      })),
+      label: { show: true, position: 'right', color: t.textColor, fontSize: 10 },
+    }],
+  }
+}
+
+async function fetchStats() {
   try {
-    const response = await axios.get('/api/stats', {
-      withCredentials: true
-    })
-    
+    const response = await axios.get('/api/stats', { withCredentials: true })
     if (response.data.success) {
       userCount.value = response.data.data.userCount
       workCount.value = response.data.data.workCount
       todayCount.value = response.data.data.todayCount
     }
   } catch (error) {
-    console.error('获取统计数据失败:', error)
     ElMessage.error('统计数据加载失败')
   }
 }
 
-// 从后端API获取用户列表
-const fetchUsers = async () => {
+async function fetchUsers() {
   try {
     isLoading.value = true
     loadError.value = false
-    
-    const response = await axios.get('/api/users', {
-      withCredentials: true
-    })
-    
-    if (response.data.success && Array.isArray(response.data.data)) {
-      // 为每个用户添加isEditing属性
-      users.value = response.data.data.map(user => ({
-        ...user,
-        isEditing: false
-      }))
-      // 保存原始数据用于取消编辑
-      originalUsers.value = deep(users.value)
-    } else {
-      users.value = []
-    }
+    const response = await axios.get('/api/users', { withCredentials: true })
+    users.value = (response.data.data || []).map((user) => ({
+      ...user,
+      isEditing: false,
+    }))
+    originalUsers.value = deepClone(users.value)
   } catch (error) {
-    console.error('加载用户失败:', error)
     loadError.value = true
     users.value = []
-    if (error.response && error.response.status === 401) {
+    if (error.response?.status === 401) {
       ElMessage.warning('请先登录')
       router.push('/login')
-    } else if (error.response && error.response.status === 403) {
-      ElMessage.error('没有权限访问用户管理')
+    } else if (error.response?.status === 403) {
+      ElMessage.error('没有管理员权限')
+      router.push('/gallery')
+    } else {
+      ElMessage.error('用户数据加载失败')
     }
   } finally {
     isLoading.value = false
   }
 }
 
-// 刷新用户列表
-const refreshUsers = () => {
-  fetchUsers()
-  ElMessage.success('已刷新用户列表')
+async function fetchPublicWorks() {
+  try {
+    worksLoading.value = true
+    const response = await axios.get('/api/admin/works', {
+      withCredentials: true,
+      params: {
+        media_type: workMediaType.value,
+        keyword: workKeyword.value.trim(),
+      },
+    })
+    publicWorks.value = response.data.data || []
+  } catch (error) {
+    ElMessage.error('公开媒体加载失败')
+  } finally {
+    worksLoading.value = false
+  }
 }
-// 编辑用户
-const handleEdit = (row) => {
-  // 保存当前状态用于取消编辑（深拷贝确保原始数据不被修改）
-  originalUsers.value = deep(users.value)
+
+async function fetchChartData() {
+  chartLoading.value = true
+  try {
+    const response = await axios.get('/api/stats/charts', { withCredentials: true })
+    if (!response.data.success) return
+    const { userTrend, workTrend, mediaTypeDistribution, keywords } = response.data.data
+    await nextTick()
+    disposeCharts()
+    const dates = userTrend.map((item) => item.date)
+    createChart(userTrendRef.value, buildTrendOption(dates, userTrend.map((item) => item.count), '用户'))
+    createChart(workTrendRef.value, buildTrendOption(dates, workTrend.map((item) => item.count), '作品'))
+    createChart(mediaTypeRef.value, buildPieOption(mediaTypeDistribution.length ? mediaTypeDistribution : [{ name: '图片', value: 0 }]))
+    createChart(keywordRef.value, buildBarOption(
+      keywords.map((item) => item.name).reverse(),
+      keywords.map((item) => item.value).reverse(),
+    ))
+  } catch (error) {
+    ElMessage.error('图表数据加载失败')
+  } finally {
+    chartLoading.value = false
+  }
+}
+
+function refreshUsers() {
+  fetchUsers()
+}
+
+function handleEdit(row) {
+  originalUsers.value = deepClone(users.value)
   row.isEditing = true
 }
 
-// 取消编辑
-const handleCancel = (row) => {
-  // 恢复原始数据
-  users.value = deep(originalUsers.value)
-  row.isEditing = false  // 关键：取消编辑后重置行的编辑状态
+function handleCancel() {
+  users.value = deepClone(originalUsers.value)
 }
 
-// 保存编辑
-const handleSave = async (row) => {
+async function handleSave(row) {
+  if (!row.username?.trim()) {
+    ElMessage.warning('请输入用户名')
+    return
+  }
+
   try {
-    // 简单验证
-    if (!row.username || !row.email) {
-      return ElMessage.warning('用户名和邮箱不能为空')
-    }
-    
-    // 准备请求数据
-    const requestData = {
-      username: row.username,
-      email: row.email,
-      role: row.role
-    }
-    
-    // 请求URL（对应后端/users/:id路由）
-    const apiUrl = `/api/update/${row.id}`;
-    
-    // 调用后端API更新用户（修正：使用PUT方法，GET无法携带请求体）
-    const response = await fetch(apiUrl, {
-      method: 'POST',  // 核心修正：更新操作必须用PUT（而非GET）
-      headers: {
-        'Content-Type': 'application/json'
-      },
-      credentials: 'include', // 跨域携带cookie
-      body: JSON.stringify(requestData)
+    const response = await fetch(`/api/update/${row.id}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        username: row.username,
+        email: row.email,
+        role: row.role,
+      }),
     })
-  
     const data = await response.json()
-  
-    // 兼容后端两种响应格式：{success:true} 或 {error:0}
     if (data.success || data.error === 0) {
-      row.isEditing = false
       ElMessage.success('用户信息更新成功')
-      fetchUsers() // 重新获取列表同步数据
+      fetchUsers()
     } else {
       ElMessage.error(data.message || '更新失败')
     }
   } catch (error) {
-    console.error('更新用户失败:', error)
-    ElMessage.error('网络异常，请稍后重试')
+    ElMessage.error('更新用户失败')
   }
 }
 
-// 删除用户
-const handleDelete = async (row) => {
+async function handleDelete(row) {
   try {
-    await ElMessageBox.confirm(
-      `确定要删除用户「${row.username}」吗？此操作不可恢复。`,
-      '删除确认',
-      {
-        confirmButtonText: '确定',
-        cancelButtonText: '取消',
-        type: 'warning',
-      }
-    )
-    
-    // 调用后端API删除用户
-    const response = await axios.get(`/api/del/${row.id}`, {
-      withCredentials: true
+    await ElMessageBox.confirm(`确定删除用户「${row.username}」吗？`, '删除确认', {
+      type: 'warning',
+      confirmButtonText: '确定',
+      cancelButtonText: '取消',
     })
-    
-    // 兼容后端两种响应格式：{success:true} 或 {error:0}
+    const response = await axios.get(`/api/del/${row.id}`, { withCredentials: true })
     if (response.data.success || response.data.error === 0) {
       ElMessage.success('用户删除成功')
-      // 从列表中移除
-      users.value = users.value.filter(user => user.id !== row.id)
-      // 更新统计数据
+      fetchUsers()
       fetchStats()
     } else {
-      ElMessage.error('删除失败: ' + (response.data.message || '未知错误'))
+      ElMessage.error(response.data.message || '删除失败')
     }
   } catch (error) {
-    if (error.name !== 'Error') {
-      // 用户取消删除
-      return
+    if (error !== 'cancel') {
+      ElMessage.error('删除用户失败')
     }
-    console.error('删除用户失败:', error)
-    ElMessage.error('删除用户失败，请稍后重试')
   }
 }
 
-// 显示添加用户弹窗
-const handleAddUser = () => {
+function handleAddUser() {
   newUser.value = {
     username: '',
     email: '',
     password: '',
-    role: 'user'
+    role: 'user',
   }
   showAddDialog.value = true
 }
 
-const saveNewUser = async () => {
+async function saveNewUser() {
   const { username, email, password, role } = newUser.value
   if (!username || !email || !password) {
     ElMessage.warning('请填写完整信息')
@@ -442,227 +626,336 @@ const saveNewUser = async () => {
 
   try {
     const response = await axios.post('/api/user/regist', {
-      username, email, password,
-      role: role === 'admin' ? 'admin' : 'user'
+      username,
+      email,
+      password,
+      role,
     }, { withCredentials: true })
 
-    const data = response.data
-    if (data.success || data.error === 0) {
+    if (response.data.success || response.data.error === 0) {
       ElMessage.success('用户添加成功')
       showAddDialog.value = false
       fetchUsers()
       fetchStats()
     } else {
-      ElMessage.error(data.message || '添加失败')
+      ElMessage.error(response.data.message || '添加失败')
     }
   } catch (error) {
-    console.error('添加用户失败:', error)
     ElMessage.error(error.response?.data?.message || '添加用户失败')
   }
 }
 
+async function toggleVisibility(row) {
+  const nextValue = row.is_public ? 0 : 1
+  try {
+    const actionText = nextValue ? '公开' : '下架'
+    await ElMessageBox.confirm(`确定要${actionText}作品「${row.title || '未命名作品'}」吗？`, '操作确认', {
+      type: 'warning',
+      confirmButtonText: '确定',
+      cancelButtonText: '取消',
+    })
+
+    const response = await axios.patch(`/api/admin/works/${row.id}/visibility`, {
+      is_public: nextValue,
+    }, { withCredentials: true })
+
+    if (response.data.success) {
+      ElMessage.success(response.data.message || '操作成功')
+      fetchPublicWorks()
+    } else {
+      ElMessage.error(response.data.message || '操作失败')
+    }
+  } catch (error) {
+    if (error !== 'cancel') {
+      ElMessage.error('更新作品状态失败')
+    }
+  }
+}
+
+async function removePublicWork(row) {
+  try {
+    await ElMessageBox.confirm(`确定删除作品「${row.title || '未命名作品'}」吗？该操作不可恢复。`, '删除确认', {
+      type: 'warning',
+      confirmButtonText: '确定',
+      cancelButtonText: '取消',
+    })
+
+    const response = await axios.delete(`/api/admin/works/${row.id}`, {
+      withCredentials: true,
+    })
+
+    if (response.data.success) {
+      ElMessage.success('作品删除成功')
+      fetchPublicWorks()
+      fetchStats()
+      fetchChartData()
+    } else {
+      ElMessage.error(response.data.message || '删除失败')
+    }
+  } catch (error) {
+    if (error !== 'cancel') {
+      ElMessage.error('删除作品失败')
+    }
+  }
+}
+
+onMounted(async () => {
+  await Promise.all([
+    fetchStats(),
+    fetchUsers(),
+    fetchPublicWorks(),
+    fetchChartData(),
+  ])
+
+  resizeHandler = () => chartInstances.forEach((chart) => chart.resize())
+  window.addEventListener('resize', resizeHandler)
+})
+
+onUnmounted(() => {
+  if (resizeHandler) {
+    window.removeEventListener('resize', resizeHandler)
+  }
+  disposeCharts()
+})
 </script>
 
-<style lang="scss" scoped>
+<style scoped lang="scss">
 .admin-container {
-  padding: 20px;
-  background-color: #121212;
   min-height: 100vh;
-  
-  .admin-title {
-    text-align: center;
-    margin-bottom: 30px;
-    background: linear-gradient(90deg, #7B2CFF, #C76EFF);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
-  }
-  
-  .stats-cards {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 20px;
-    margin-bottom: 30px;
-    
-    .stat-card {
-      border: none;
-      cursor: pointer;
-      transition: all 0.3s ease;
+  padding: 24px 28px 40px;
+  background:
+    radial-gradient(circle at top left, rgba(20, 184, 166, 0.12), transparent 28%),
+    radial-gradient(circle at top right, rgba(14, 165, 233, 0.12), transparent 24%),
+    var(--bg-primary);
+}
 
-      &:hover {
-        transform: translateY(-2px);
-        box-shadow: 0 8px 24px rgba(124, 58, 237, 0.2);
-      }
-      
-      .stat-content {
-        display: flex;
-        align-items: center;
-        
-        .stat-icon {
-          font-size: 2.5rem;
-          margin-right: 15px;
-          color: #C76EFF;
-        }
-        
-        .stat-info {
-          h3 {
-            margin: 0;
-            font-size: 0.9rem;
-            color: #aaa;
-          }
-          
-          .stat-number {
-            margin: 5px 0 0;
-            font-size: 1.8rem;
-            font-weight: bold;
-            color: #fff;
-          }
-        }
-      }
-    }
-  }
-  
-  .admin-content {
-    .card-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      
-      .header-actions {
-        display: flex;
-        gap: 10px;
-      }
-    }
-    
-    .glass-card {
-      border: none;
-      background: rgba(255, 255, 255, 0.03);
-      backdrop-filter: blur(10px);
-    }
-    
-    .error-alert {
-      margin-bottom: 16px;
-    }
-  }
+.admin-title {
+  margin: 0 0 24px;
+  font-size: 1.9rem;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--text-primary);
+}
+
+.stats-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+  margin-bottom: 24px;
+}
+
+.glass-card {
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-xl);
+  background: var(--glass-bg);
+  backdrop-filter: blur(18px);
+}
+
+.stat-card {
+  transition: transform 180ms ease, box-shadow 180ms ease;
+}
+
+.stat-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-lg);
+}
+
+.stat-content {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.stat-icon {
+  width: 54px;
+  height: 54px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 18px;
+  font-size: 1.6rem;
+  color: #0f766e;
+  background: linear-gradient(135deg, rgba(20, 184, 166, 0.18), rgba(8, 145, 178, 0.16));
+}
+
+.stat-info h3 {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--text-muted);
+}
+
+.stat-number {
+  margin: 6px 0 0;
+  font-size: 1.9rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.admin-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 20px;
+}
+
+.panel-card :deep(.el-card__header),
+.chart-card :deep(.el-card__header) {
+  border-bottom: 1px solid var(--border-color);
+}
+
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.card-header h3 {
+  margin: 0;
+  font-size: 1.02rem;
+  color: var(--text-primary);
+}
+
+.card-header p,
+.card-header span {
+  margin: 4px 0 0;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.card-header.compact {
+  align-items: baseline;
+}
+
+.header-actions,
+.row-actions,
+.toolbar,
+.tag-list {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.toolbar {
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.toolbar-search {
+  width: min(320px, 100%);
+}
+
+.panel-alert {
+  margin-bottom: 14px;
+}
+
+.admin-table {
+  width: 100%;
+}
+
+.media-preview {
+  width: 88px;
+  height: 60px;
+  overflow: hidden;
+  border-radius: 12px;
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.media-preview img,
+.media-preview video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.work-meta {
+  display: grid;
+  gap: 6px;
+}
+
+.work-title {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.work-sub {
+  display: flex;
+  gap: 12px;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.work-desc {
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.muted {
+  color: var(--text-muted);
+}
+
+.charts-section {
+  margin-top: 24px;
+}
+
+.charts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.chart-container {
+  width: 100%;
+  height: 260px;
 }
 
 .gradient-btn {
-  background: linear-gradient(90deg, #7B2CFF, #C76EFF);
-  border: none;
-  
-  &:hover {
-    background: linear-gradient(90deg, #6A1FFF, #B65EFF);
-  }
+  color: #fff;
+  border-color: transparent;
+  background: linear-gradient(135deg, #0f766e, #0891b2);
 }
 
-// 表格样式优化
 :deep(.el-table) {
-  background-color: transparent;
-  color: #e0e0e0;
-  
-  // 表格行样式
-  .el-table__row {
-    transition: background-color 0.2s;
-    
-    &:hover > td {
-      background-color: rgba(123, 44, 255, 0.1) !important;
-    }
-  }
-  
-  // 隔行变色
-  .table-row-even > td {
-    background-color: rgba(18, 18, 18, 0.7) !important;
-  }
-  
-  .table-row-odd > td {
-    background-color: rgba(18, 18, 18, 0.9) !important;
-  }
-  
-  // 表格边框
-  .el-table__cell {
-    border-right: 1px solid rgba(123, 44, 255, 0.1);
-    
-    &:last-child {
-      border-right: none;
-    }
-  }
-  
-  .el-table__header-wrapper .el-table__header {
-    .el-table__cell {
-      background-color: rgba(123, 44, 255, 0.15);
-      color: #C76EFF;
-      font-weight: bold;
-    }
+  --el-table-bg-color: transparent;
+  --el-table-tr-bg-color: transparent;
+  --el-table-header-bg-color: rgba(15, 23, 42, 0.03);
+  --el-table-border-color: var(--border-color);
+  --el-table-text-color: var(--text-primary);
+  --el-table-header-text-color: var(--text-secondary);
+}
+
+:deep(.el-input__wrapper),
+:deep(.el-textarea__inner),
+:deep(.el-select__wrapper) {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+@media (max-width: 1024px) {
+  .stats-cards,
+  .charts-grid {
+    grid-template-columns: 1fr;
   }
 }
 
-// 输入框样式
-:deep(.el-input__wrapper) {
-  background-color: rgba(255, 255, 255, 0.05);
-  border-color: rgba(123, 44, 255, 0.3);
-  
-  .el-input__inner {
-    color: #fff;
-    font-size: 14px;
+@media (max-width: 768px) {
+  .admin-container {
+    padding: 16px;
   }
-}
 
-// 下拉框样式
-:deep(.el-select-v2__wrapper) {
-  background-color: rgba(255, 255, 255, 0.05);
-  border-color: rgba(123, 44, 255, 0.3);
-  
-  .el-select-v2__placeholder,
-  .el-select-v2__input {
-    color: #fff;
-    font-size: 14px;
+  .card-header,
+  .toolbar {
+    flex-direction: column;
+    align-items: stretch;
   }
-}
 
-// 弹窗样式
-:deep(.el-dialog) {
-  background-color: #1a1a1a;
-  border: 1px solid rgba(123, 44, 255, 0.2);
-  
-  .el-dialog__header {
-    border-bottom: 1px solid rgba(123, 44, 255, 0.2);
-    .el-dialog__title {
-      color: #e0e0e0;
-    }
-  }
-  
-  .el-dialog__body {
-    background-color: #1a1a1a;
-    color: #e0e0e0;
-  }
-  
-  .el-dialog__footer {
-    border-top: 1px solid rgba(123, 44, 255, 0.2);
-  }
-}
-
-// 按钮样式优化
-:deep(.el-button) {
-  font-size: 13px;
-  
-  &.el-button--success {
-    background-color: rgba(72, 187, 120, 0.2);
-    border-color: rgba(72, 187, 120, 0.5);
-    color: #48bb78;
-    
-    &:hover {
-      background-color: rgba(72, 187, 120, 0.3);
-    }
-  }
-  
-  &.el-button--danger {
-    background-color: rgba(239, 68, 68, 0.2);
-    border-color: rgba(239, 68, 68, 0.5);
-    color: #ef4444;
-    
-    &:hover {
-      background-color: rgba(239, 68, 68, 0.3);
-    }
+  .header-actions,
+  .row-actions {
+    flex-wrap: wrap;
   }
 }
 </style>

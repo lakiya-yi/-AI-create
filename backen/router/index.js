@@ -456,6 +456,127 @@ router.get('/users', async (req, res) => {
   }
 });
 
+router.get('/admin/works', async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+
+  try {
+    const mediaType = String(req.query.media_type || 'all').trim();
+    const keyword = String(req.query.keyword || '').trim();
+
+    const conditions = ['works.is_public = 1'];
+    const params = [];
+
+    if (mediaType === 'image' || mediaType === 'video') {
+      conditions.push('works.media_type = ?');
+      params.push(mediaType);
+    }
+
+    if (keyword) {
+      conditions.push(`
+        (
+          works.title LIKE ?
+          OR works.description LIKE ?
+          OR works.prompt LIKE ?
+          OR works.tags LIKE ?
+          OR users.username LIKE ?
+        )
+      `);
+      const likeKeyword = `%${keyword}%`;
+      params.push(likeKeyword, likeKeyword, likeKeyword, likeKeyword, likeKeyword);
+    }
+
+    const data = await queryAsync(
+      `
+        SELECT
+          works.*,
+          users.username AS author_name
+        FROM works
+        LEFT JOIN users ON users.id = works.author
+        WHERE ${conditions.join(' AND ')}
+        ORDER BY datetime(works.created_at) DESC
+      `,
+      params
+    );
+
+    res.json({
+      success: true,
+      data: data.map(mapWork),
+    });
+  } catch (error) {
+    console.error('Failed to fetch admin public works:', error);
+    res.status(500).json({
+      success: false,
+      message: '获取公开作品列表失败',
+    });
+  }
+});
+
+router.patch('/admin/works/:id/visibility', async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+
+  try {
+    const work = await fetchWorkById(req.params.id);
+    if (!work) {
+      return res.status(404).json({
+        success: false,
+        message: '作品不存在',
+      });
+    }
+
+    const isPublic = Number(req.body?.is_public) ? 1 : 0;
+
+    await queryAsync(
+      `
+        UPDATE works
+        SET is_public = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `,
+      [isPublic, req.params.id]
+    );
+
+    const updated = await fetchWorkById(req.params.id);
+
+    res.json({
+      success: true,
+      message: isPublic ? '作品已公开' : '作品已下架',
+      data: mapWork(updated),
+    });
+  } catch (error) {
+    console.error('Failed to update admin work visibility:', error);
+    res.status(500).json({
+      success: false,
+      message: '更新作品公开状态失败',
+    });
+  }
+});
+
+router.delete('/admin/works/:id', async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+
+  try {
+    const work = await fetchWorkById(req.params.id);
+    if (!work) {
+      return res.status(404).json({
+        success: false,
+        message: '作品不存在',
+      });
+    }
+
+    await queryAsync('DELETE FROM works WHERE id = ?', [req.params.id]);
+
+    res.json({
+      success: true,
+      message: '作品删除成功',
+    });
+  } catch (error) {
+    console.error('Failed to delete admin work:', error);
+    res.status(500).json({
+      success: false,
+      message: '删除作品失败',
+    });
+  }
+});
+
 router.get('/stats', async (req, res) => {
   if (!requireAdmin(req, res)) return;
 
@@ -480,6 +601,74 @@ router.get('/stats', async (req, res) => {
     res.status(500).json({
       success: false,
       message: '获取统计数据失败',
+    });
+  }
+});
+
+router.get('/stats/charts', async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+
+  try {
+    const days = 30;
+    const dateArr = [];
+    for (let i = days - 1; i >= 0; i--) {
+      const d = new Date();
+      d.setDate(d.getDate() - i);
+      dateArr.push(d.toISOString().slice(0, 10));
+    }
+
+    const [userRows, workRows, mediaRows, keywordRows] = await Promise.all([
+      queryAsync(`
+        SELECT date(created_at) AS day, COUNT(*) AS count
+        FROM users
+        WHERE created_at >= date('now', '-30 days')
+        GROUP BY date(created_at)
+      `),
+      queryAsync(`
+        SELECT date(created_at) AS day, COUNT(*) AS count
+        FROM works
+        WHERE created_at >= date('now', '-30 days')
+        GROUP BY date(created_at)
+      `),
+      queryAsync(`
+        SELECT media_type, COUNT(*) AS count
+        FROM works
+        GROUP BY media_type
+      `),
+      queryAsync(`
+        SELECT keyword, usage_count
+        FROM keywords_stats
+        ORDER BY usage_count DESC
+        LIMIT 10
+      `),
+    ]);
+
+    const userMap = Object.fromEntries(userRows.map(r => [r.day, r.count]));
+    const workMap = Object.fromEntries(workRows.map(r => [r.day, r.count]));
+
+    const userTrend = dateArr.map(day => ({ date: day, count: userMap[day] || 0 }));
+    const workTrend = dateArr.map(day => ({ date: day, count: workMap[day] || 0 }));
+
+    res.json({
+      success: true,
+      data: {
+        userTrend,
+        workTrend,
+        mediaTypeDistribution: mediaRows.map(r => ({
+          name: r.media_type === 'video' ? '视频' : '图片',
+          value: r.count,
+        })),
+        keywords: keywordRows.map(r => ({
+          name: r.keyword,
+          value: r.usage_count,
+        })),
+      },
+    });
+  } catch (error) {
+    console.error('Failed to fetch chart stats:', error);
+    res.status(500).json({
+      success: false,
+      message: '获取图表数据失败',
     });
   }
 });

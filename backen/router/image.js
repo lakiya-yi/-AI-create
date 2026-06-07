@@ -446,6 +446,95 @@ async function queryChatHistory(userId, question) {
   return rows[0] || null;
 }
 
+async function listUserConversations(userId) {
+  return queryAsync(
+    `
+      SELECT
+        conversation_id,
+        MIN(created_at) AS started_at,
+        MAX(created_at) AS updated_at,
+        COUNT(*) AS message_count,
+        (
+          SELECT content
+          FROM ai_chat_history first_msg
+          WHERE first_msg.user_id = ai_chat_history.user_id
+            AND first_msg.conversation_id = ai_chat_history.conversation_id
+            AND first_msg.role = 'user'
+          ORDER BY datetime(first_msg.created_at) ASC, first_msg.id ASC
+          LIMIT 1
+        ) AS title
+      FROM ai_chat_history
+      WHERE user_id = ?
+      GROUP BY conversation_id
+      ORDER BY datetime(MAX(created_at)) DESC
+    `,
+    [userId]
+  );
+}
+
+async function getConversationMessages(userId, conversationId, limit = 30) {
+  return queryAsync(
+    `
+      SELECT id, conversation_id, question, answer, content, role, created_at
+      FROM ai_chat_history
+      WHERE user_id = ? AND conversation_id = ?
+      ORDER BY datetime(created_at) ASC, id ASC
+      LIMIT ?
+    `,
+    [userId, conversationId, limit]
+  );
+}
+
+async function deleteConversationMessages(userId, conversationId) {
+  return queryAsync(
+    `
+      DELETE FROM ai_chat_history
+      WHERE user_id = ? AND conversation_id = ?
+    `,
+    [userId, conversationId]
+  );
+}
+
+function getDefaultChatSystemPrompt() {
+  return '你是一个有帮助的 AI 助手。回答简洁、准确，并尽量结合上下文持续对话。';
+}
+
+async function buildConversationContextMessages(userId, question, options = {}) {
+  const conversationId = String(options.conversationId || '').trim();
+  const systemPrompt = String(options.systemPrompt || getDefaultChatSystemPrompt()).trim() || getDefaultChatSystemPrompt();
+  const contextLimit = Math.max(1, Math.min(Number(options.contextLimit) || 24, 40));
+  const messages = [{ role: 'system', content: systemPrompt }];
+
+  const history = conversationId
+    ? await getConversationMessages(userId, conversationId, contextLimit)
+    : await getRecentChatHistory(userId, 5);
+
+  for (const item of history) {
+    if (item.role === 'user' && item.content) {
+      messages.push({ role: 'user', content: item.content });
+    } else if (item.role === 'assistant' && item.content) {
+      messages.push({ role: 'assistant', content: item.content });
+    } else if (item.content) {
+      messages.push({ role: item.role || 'user', content: item.content });
+    }
+  }
+
+  messages.push({ role: 'user', content: question });
+  return messages;
+}
+
+async function getConversationSummaries(userId) {
+  const rows = await listUserConversations(userId);
+
+  return rows.map((item) => ({
+    conversation_id: item.conversation_id,
+    title: String(item.title || '新对话').trim(),
+    message_count: Number(item.message_count || 0),
+    created_at: item.started_at,
+    updated_at: item.updated_at,
+  }));
+}
+
 async function getRecentChatHistory(userId, limit = 5) {
   const rows = await queryAsync(
     `
@@ -461,10 +550,10 @@ async function getRecentChatHistory(userId, limit = 5) {
   return rows.reverse();
 }
 
-async function saveChatHistory(user, question, answer) {
+async function saveChatHistory(user, question, answer, conversationId = '') {
   const userId = user.id;
   const createdAt = new Date().toISOString();
-  const conversationId = `${userId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const nextConversationId = conversationId || `${userId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
   await queryAsync(
     `
@@ -472,7 +561,7 @@ async function saveChatHistory(user, question, answer) {
       (user_id, conversation_id, question, answer, content, role, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `,
-    [userId, conversationId, question, answer, question, 'user', createdAt]
+    [userId, nextConversationId, question, answer, question, 'user', createdAt]
   );
 
   await queryAsync(
@@ -481,11 +570,13 @@ async function saveChatHistory(user, question, answer) {
       (user_id, conversation_id, question, answer, content, role, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `,
-    [userId, conversationId, null, answer, answer, 'assistant', createdAt]
+    [userId, nextConversationId, null, answer, answer, 'assistant', createdAt]
   );
+
+  return nextConversationId;
 }
 
-async function buildChatMessages(userId, question) {
+async function buildChatMessages(userId, question, options = {}) {
   const messages = [{ role: 'system', content: '你是一个有帮助的 AI 助手。' }];
   const recentHistory = await getRecentChatHistory(userId, 5);
 
@@ -1139,6 +1230,191 @@ router.get('/history', async (req, res) => {
       success: false,
       message: '获取聊天历史失败',
     });
+  }
+});
+
+router.get('/history/:conversationId', async (req, res) => {
+  if (!requireLogin(req, res)) return;
+
+  try {
+    const conversationId = String(req.params.conversationId || '').trim();
+    if (!conversationId) {
+      return res.status(400).json({
+        success: false,
+        message: '会话 ID 不能为空',
+      });
+    }
+
+    const data = await getConversationMessages(req.session.user.id, conversationId, 200);
+
+    res.json({
+      success: true,
+      data: data.map((item) => ({
+        id: item.id,
+        conversation_id: item.conversation_id,
+        role: item.role,
+        content: item.content || '',
+        question: item.question || '',
+        answer: item.answer || '',
+        created_at: item.created_at,
+      })),
+    });
+  } catch (error) {
+    console.error('Failed to fetch conversation detail:', error);
+    res.status(500).json({
+      success: false,
+      message: '获取会话详情失败',
+    });
+  }
+});
+
+router.delete('/history/:conversationId', async (req, res) => {
+  if (!requireLogin(req, res)) return;
+
+  try {
+    const conversationId = String(req.params.conversationId || '').trim();
+    if (!conversationId) {
+      return res.status(400).json({
+        success: false,
+        message: '会话 ID 不能为空',
+      });
+    }
+
+    await deleteConversationMessages(req.session.user.id, conversationId);
+
+    res.json({
+      success: true,
+      message: '会话删除成功',
+    });
+  } catch (error) {
+    console.error('Failed to delete conversation:', error);
+    res.status(500).json({
+      success: false,
+      message: '删除会话失败',
+    });
+  }
+});
+
+router.get('/chat/conversations', async (req, res) => {
+  if (!requireLogin(req, res)) return;
+
+  try {
+    const data = await getConversationSummaries(req.session.user.id);
+    res.json({
+      success: true,
+      data,
+    });
+  } catch (error) {
+    console.error('Failed to fetch conversation summaries:', error);
+    res.status(500).json({
+      success: false,
+      message: '获取会话列表失败',
+    });
+  }
+});
+
+router.post('/chat/query', async (req, res) => {
+  if (!requireLogin(req, res)) return;
+
+  try {
+    const question = String(req.body?.question || '').trim();
+    const conversationId = String(req.body?.conversationId || '').trim();
+    const systemPrompt = String(req.body?.systemPrompt || '').trim();
+
+    if (!question) {
+      return res.status(400).json({
+        success: false,
+        message: '问题不能为空',
+      });
+    }
+
+    const messages = await buildConversationContextMessages(req.session.user.id, question, {
+      conversationId,
+      systemPrompt,
+    });
+
+    const completion = await openai.chat.completions.create({
+      messages,
+      model: aiConfig.models.chat,
+    });
+
+    const answer = completion.choices[0]?.message?.content || '';
+    const savedConversationId = await saveChatHistory(req.session.user, question, answer, conversationId);
+    req.session.chat = answer;
+
+    res.json({
+      success: true,
+      data: {
+        conversationId: savedConversationId,
+        answer,
+      },
+    });
+  } catch (error) {
+    console.error('Conversation chat query failed:', error);
+    res.status(500).json({
+      success: false,
+      message: error.message || '聊天失败',
+    });
+  }
+});
+
+router.post('/chat/stream', async (req, res) => {
+  if (!requireLogin(req, res)) return;
+
+  try {
+    const question = String(req.body?.question || '').trim();
+    const conversationId = String(req.body?.conversationId || '').trim();
+    const systemPrompt = String(req.body?.systemPrompt || '').trim();
+
+    if (!question) {
+      return res.status(400).json({
+        success: false,
+        message: '问题不能为空',
+      });
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+
+    const messages = await buildConversationContextMessages(req.session.user.id, question, {
+      conversationId,
+      systemPrompt,
+    });
+
+    const stream = await openai.chat.completions.create({
+      messages,
+      model: aiConfig.models.chat,
+      stream: true,
+    });
+
+    let fullAnswer = '';
+
+    for await (const part of stream) {
+      const content = part.choices[0]?.delta?.content || '';
+      if (!content) continue;
+      fullAnswer += content;
+      res.write(`data: ${JSON.stringify({ content })}\n\n`);
+    }
+
+    const savedConversationId = await saveChatHistory(req.session.user, question, fullAnswer, conversationId);
+    req.session.chat = fullAnswer;
+
+    res.write(`data: ${JSON.stringify({ done: true, conversationId: savedConversationId })}\n\n`);
+    res.write('data: [DONE]\n\n');
+    res.end();
+  } catch (error) {
+    console.error('Conversation streaming chat failed:', error);
+    if (!res.headersSent) {
+      res.status(500).json({
+        success: false,
+        message: error.message || '聊天失败',
+      });
+      return;
+    }
+
+    res.write(`data: ${JSON.stringify({ error: error.message || '聊天失败' })}\n\n`);
+    res.end();
   }
 });
 
