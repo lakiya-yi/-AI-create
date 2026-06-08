@@ -6,6 +6,12 @@ import MyWorks from '../views/MyWorks.vue'
 import Create from '../views/Create.vue'
 import Admin from '../views/Admin.vue'
 import Chat from '../views/Chat.vue'
+import ShortDrama from '../views/ShortDrama.vue'
+
+const ShortDramaList = () => import('../views/short-drama/ShortDramaList.vue')
+const ShortDramaForm = () => import('../views/short-drama/ShortDramaForm.vue')
+const ShortDramaWorkflow = () => import('../views/short-drama/ShortDramaWorkflow.vue')
+const ShortDramaResults = () => import('../views/short-drama/ShortDramaResults.vue')
 
 const routes = [
   {
@@ -41,6 +47,39 @@ const routes = [
     name: 'Create',
     component: Create,
     meta: { requiresAuth: true }
+  },
+  {
+    path: '/short-drama',
+    name: 'ShortDrama',
+    component: ShortDrama,
+    meta: { requiresAuth: true },
+    children: [
+      {
+        path: '',
+        name: 'ShortDramaList',
+        component: ShortDramaList
+      },
+      {
+        path: 'new',
+        name: 'ShortDramaNew',
+        component: ShortDramaForm
+      },
+      {
+        path: 'projects/:projectId/edit',
+        name: 'ShortDramaEdit',
+        component: ShortDramaForm
+      },
+      {
+        path: 'projects/:projectId/workflow',
+        name: 'ShortDramaWorkflow',
+        component: ShortDramaWorkflow
+      },
+      {
+        path: 'projects/:projectId/results',
+        name: 'ShortDramaResults',
+        component: ShortDramaResults
+      }
+    ]
   },
   {
     path: '/admin',

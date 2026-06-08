@@ -63,6 +63,16 @@
           <div v-if="!isCollapsed && $route.path === '/create'" class="active-indicator"></div>
         </router-link>
 
+        <router-link v-if="userStore.isLoggedIn" to="/short-drama" class="nav-item" :class="{ active: $route.path.startsWith('/short-drama') }">
+          <div class="nav-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 5h16M4 12h16M4 19h10"/><path d="M18 16l3 3-3 3"/></svg>
+          </div>
+          <transition name="fade-slide">
+            <span v-show="!isCollapsed" class="nav-label">AI短剧</span>
+          </transition>
+          <div v-if="!isCollapsed && $route.path.startsWith('/short-drama')" class="active-indicator"></div>
+        </router-link>
+
         <router-link v-if="userStore.isLoggedIn" to="/chat" class="nav-item" :class="{ active: $route.path === '/chat' }">
           <div class="nav-icon">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/></svg>

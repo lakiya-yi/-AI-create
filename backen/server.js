@@ -9,6 +9,7 @@ const cookieParser = require('cookie-parser');
 const session = require('express-session');
 const apiRouter = require('./router/index.js');
 const imageRouter = require('./router/image.js');
+const shortDramaRouter = require('./router/short-drama.js');
 const { getDataDir, getUploadsDir } = require('./runtime-paths');
 
 const app = express();
@@ -39,6 +40,7 @@ app.use(session({
 }));
 
 app.use('/api', apiRouter);
+app.use('/api/short-drama', shortDramaRouter);
 app.use('/ai', imageRouter);
 app.use('/uploads', express.static(uploadsDir));
 app.use('/assets', express.static(path.join(viewsDir, 'assets')));
@@ -97,6 +99,7 @@ app.use((err, req, res, next) => {
 app.get('*', (req, res, next) => {
   if (
     req.path.startsWith('/api') ||
+    req.path.startsWith('/api/short-drama') ||
     req.path.startsWith('/ai') ||
     req.path.startsWith('/uploads') ||
     req.path.startsWith('/assets')

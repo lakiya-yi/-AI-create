@@ -122,6 +122,87 @@ async function initializeDatabase() {
     )
   `);
 
+  await queryAsync(`
+    CREATE TABLE IF NOT EXISTS short_drama_projects (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      source_type TEXT NOT NULL DEFAULT 'original',
+      synopsis TEXT,
+      style TEXT,
+      target_episode_count INTEGER NOT NULL DEFAULT 3,
+      episode_duration INTEGER NOT NULL DEFAULT 60,
+      video_ratio TEXT NOT NULL DEFAULT '9:16',
+      status TEXT NOT NULL DEFAULT 'draft',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(user_id) REFERENCES users(id)
+    )
+  `);
+
+  await queryAsync(`
+    CREATE TABLE IF NOT EXISTS short_drama_chapters (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL,
+      chapter_order INTEGER NOT NULL DEFAULT 1,
+      title TEXT,
+      content TEXT NOT NULL,
+      event_summary TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(project_id) REFERENCES short_drama_projects(id) ON DELETE CASCADE
+    )
+  `);
+
+  await queryAsync(`
+    CREATE TABLE IF NOT EXISTS short_drama_outputs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL,
+      stage TEXT NOT NULL,
+      content TEXT NOT NULL,
+      meta_json TEXT DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(project_id, stage),
+      FOREIGN KEY(project_id) REFERENCES short_drama_projects(id) ON DELETE CASCADE
+    )
+  `);
+
+  await queryAsync(`
+    CREATE TABLE IF NOT EXISTS short_drama_assets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      type TEXT NOT NULL,
+      description TEXT,
+      prompt TEXT,
+      image_url TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(project_id) REFERENCES short_drama_projects(id) ON DELETE CASCADE
+    )
+  `);
+
+  await queryAsync(`
+    CREATE TABLE IF NOT EXISTS short_drama_storyboards (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL,
+      episode_no INTEGER NOT NULL DEFAULT 1,
+      shot_no INTEGER NOT NULL DEFAULT 1,
+      scene TEXT,
+      action TEXT,
+      dialogue TEXT,
+      camera TEXT,
+      image_prompt TEXT,
+      video_prompt TEXT,
+      image_url TEXT,
+      video_url TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY(project_id) REFERENCES short_drama_projects(id) ON DELETE CASCADE
+    )
+  `);
+
   await ensureColumn('users', 'email', 'ALTER TABLE users ADD COLUMN email TEXT');
   await ensureColumn('users', 'created_at', 'ALTER TABLE users ADD COLUMN created_at TEXT');
   await ensureColumn('works', 'description', 'ALTER TABLE works ADD COLUMN description TEXT');
@@ -133,6 +214,9 @@ async function initializeDatabase() {
   await ensureColumn('works', 'views', 'ALTER TABLE works ADD COLUMN views INTEGER NOT NULL DEFAULT 0');
   await ensureColumn('works', 'downloads', 'ALTER TABLE works ADD COLUMN downloads INTEGER NOT NULL DEFAULT 0');
   await ensureColumn('ai_chat_history', 'conversation_id', 'ALTER TABLE ai_chat_history ADD COLUMN conversation_id TEXT');
+  await ensureColumn('short_drama_projects', 'video_ratio', "ALTER TABLE short_drama_projects ADD COLUMN video_ratio TEXT NOT NULL DEFAULT '9:16'");
+  await ensureColumn('short_drama_storyboards', 'image_url', 'ALTER TABLE short_drama_storyboards ADD COLUMN image_url TEXT');
+  await ensureColumn('short_drama_storyboards', 'video_url', 'ALTER TABLE short_drama_storyboards ADD COLUMN video_url TEXT');
 
   await queryAsync(`
     UPDATE users
