@@ -2,47 +2,54 @@
 
 ## 项目简介
 
-轻量AI创作平台是一个基于 **Vue 3** + **Express** + **SQLite** 的全栈AI应用，提供AI绘画、AI视频生成和AI对话交流功能。支持 **浏览器端** 和 **Electron桌面端** 两种运行方式，部署简单，适合学生毕业设计或二次开发。
+轻量AI创作平台是一个基于 **Vue 3** + **Express** + **SQLite** 的全栈AI应用，提供AI绘画、AI视频生成、AI对话交流和AI短剧创作功能。支持 **浏览器端** 和 **Electron桌面端** 两种运行方式，部署简单，适合学生毕业设计或二次开发。
 
 主要功能包括：
 - **AI图像生成**（文生图、图生图）
 - **AI视频生成**（文生视频、图生视频，异步任务轮询）
-- **AI对话交流**（支持流式 SSE 输出、上下文记忆）
+- **AI对话交流**（支持流式 SSE 输出、上下文记忆、Markdown 渲染）
+- **AI短剧创作**（项目管理、章节生成、分镜头、角色/场景资产管理）
 - **作品展示与管理**（图片/视频作品广场、个人作品管理）
 - **用户权限系统**（普通用户/管理员角色）
 - **智能推荐**（基于标签的个性化推荐，匿名用户热度推荐）
 - **数据统计**（关键词热度、平台数据统计看板）
-- **桌面应用**（Electron 封装，支持 Windows 安装包与自动更新）
+- **桌面应用**（Electron 42.x 封装，支持 Windows 安装包与自动更新）
 
 ## 技术架构
 
 ### 前端技术栈
-- Vue 3 (Composition API)
-- Element Plus UI 组件库
+- Vue 3 (Composition API, `<script setup>`)
+- Element Plus UI 组件库 + Icons
 - Pinia 状态管理
-- Vite 构建工具
-- Vue Router 路由管理
+- Vite 7.x 构建工具
+- Vue Router 4 路由管理
 - Axios HTTP 客户端
-- ECharts 数据可视化
+- ECharts 6.x 数据可视化
 - Sass 预处理器
+- markdown-it + DOMPurify（Markdown 渲染与安全过滤）
 
 ### 后端技术栈
-- Node.js + Express.js
-- **SQLite**（默认，零配置，`node:sqlite` 内置驱动）
-- MySQL（可选，提供 `optimized_database.sql` 初始化脚本）
+- Node.js 18+（推荐 v22）+ Express.js
+- **SQLite**（默认，零配置，`node:sqlite` 内置驱动，自动建表与迁移）
+- MySQL（可选，提供 `optimized_database.sql` 初始化脚本参考）
 - OpenAI SDK（兼容 Agnes AI / 火山方舟等 OpenAI 格式 API）
-- Express-Session 身份认证（Cookie 机制，1 天有效期）
-- Multer 文件上传（图片/视频持久化存储）
+- Express-Session 身份认证（Cookie 机制，24 小时有效期）
 - dotenv 环境变量管理
 - **Electron** 42.x（桌面应用壳）
 - **electron-builder** + **electron-updater**（打包与自动更新）
+- 密码加密使用 Node.js `crypto`（MD5 哈希）
 
 ### 数据库设计
-- `users` — 用户信息表
-- `works` — AI 作品表（图片/视频，支持标签与公开状态）
-- `ai_chat_history` — AI 对话历史表
+- `users` — 用户信息表（含角色权限）
+- `works` — AI 作品表（图片/视频，支持标签、点赞、浏览、下载计数与公开状态）
+- `ai_chat_history` — AI 对话历史表（按 conversation_id 分组）
 - `keywords_stats` — 关键词统计表
 - `work_views` — 作品浏览记录表
+- `short_drama_projects` — 短剧项目表
+- `short_drama_chapters` — 短剧章节内容表
+- `short_drama_outputs` — 短剧阶段输出表
+- `short_drama_assets` — 短剧资产表（角色、场景、道具等）
+- `short_drama_storyboards` — 短剧分镜头表
 
 ## 功能模块
 
@@ -64,22 +71,30 @@
 - **图生视频**：上传参考图生成视频
 - 支持自定义分辨率（默认 1280x720）
 - 支持自定义时长（3~10 秒）
-- 异步任务查询机制
+- 异步任务查询机制（轮询任务状态）
 
-### 4. AI 对话功能
+### 4. AI 短剧创作
+- **项目管理**：创建、编辑、管理短剧项目（集数、时长、宽高比）
+- **章节生成**：AI 辅助章节内容生成
+- **分镜头（Storyboard）**：场景、动作、对话、镜头语言、提示词管理
+- **资产管理**：角色、场景、道具等生成资产统一管理
+- **阶段输出**：各阶段产出物记录与管理
+
+### 5. AI 对话功能
 - 智能问答（基于大语言模型）
 - 流式输出（SSE 实时响应）
 - 对话历史记录与上下文记忆
 - 历史问题缓存复用
+- 支持 Markdown 格式渲染（安全过滤）
 
-### 5. 作品展示
+### 6. 作品展示
 - 作品广场（公开作品浏览，不足 20 条时自动补充演示数据）
 - 我的作品（个人作品管理）
 - 作品搜索与筛选
 - 作品下载（支持图片/视频）
 - 智能推荐（基于用户标签偏好的个性化推荐）
 
-### 6. 管理后台
+### 7. 管理后台
 - 用户管理（查看、编辑、删除用户）
 - 数据统计（用户总数、作品总数、今日新增）
 - 关键词热度统计
@@ -99,13 +114,19 @@ lightweight-ai-pioneer/
 │   │   │   ├── Create.vue         # AI 创作中心
 │   │   │   ├── Gallery.vue        # 作品广场
 │   │   │   ├── Login.vue          # 登录/注册
-│   │   │   └── MyWorks.vue        # 我的作品
+│   │   │   ├── MyWorks.vue        # 我的作品
+│   │   │   └── short-drama/       # 短剧创作页面
+│   │   │       ├── ShortDramaEditor.vue
+│   │   │       ├── ShortDramaForm.vue
+│   │   │       ├── ShortDramaList.vue
+│   │   │       ├── ShortDramaResults.vue
+│   │   │       └── ShortDramaWorkflow.vue
 │   │   ├── App.vue                # 根组件 (暗色主题 CSS 变量系统)
 │   │   ├── Layout.vue             # 侧边栏布局组件
 │   │   └── main.js                # 入口文件
 │   ├── index.html
 │   ├── package.json
-│   └── vite.config.js             # Vite 配置 (代理 /api → :3000)
+│   └── vite.config.js             # Vite 配置 (端口 5174, 代理 /api /ai /uploads → :3000)
 │
 ├── backen/                        # 后端项目 (Express + SQLite)
 │   ├── config/
@@ -114,24 +135,27 @@ lightweight-ai-pioneer/
 │   │   └── app.db                 # SQLite 数据库 (自动创建)
 │   ├── router/
 │   │   ├── index.js               # 用户/作品/管理 API 路由
-│   │   └── image.js               # AI 生成/对话 API 路由
+│   │   ├── image.js               # AI 生成/对话 API 路由
+│   │   └── short-drama.js         # 短剧创作 API 路由
+│   ├── utils/
+│   │   └── password.js            # MD5 密码加密工具
 │   ├── views/                     # 前端构建产物 (生产环境)
 │   │   ├── index.html
 │   │   └── assets/
 │   ├── uploads/                   # 上传文件存储目录
-│   ├── dist/                      # Electron 打包输出
+│   ├── dist/                      # Electron / 其他打包输出
 │   │   └── win-unpacked/
 │   │       └── Lightweight AI Pioneer.exe
 │   ├── .env                       # 环境变量配置
 │   ├── conn.js                    # SQLite 数据库连接 + Schema 迁移 + 种子数据
-│   ├── runtime-paths.js           # Electron 环境路径解析
-│   ├── server.js                  # Express 服务入口
-│   ├── electron-main.js           # Electron 主进程 (窗口/自动更新)
-│   ├── electron-preload.js        # 上下文桥接 (IPC)
+│   ├── runtime-paths.js           # 跨平台路径解析 (开发/Electron)
+│   ├── server.js                  # Express 服务入口 (端口 3000)
+│   ├── electron-main.js           # Electron 主进程 (窗口创建/自动更新/Express 生命周期)
+│   ├── electron-preload.js        # 上下文桥接 (IPC: checkForUpdates)
 │   ├── electron-builder.yml       # 打包配置 (NSIS, appId, 自动更新)
 │   └── package.json
 │
-├── optimized_database.sql         # MySQL 数据库初始化脚本
+├── optimized_database.sql         # MySQL 数据库初始化脚本 (参考)
 ├── LICENSE                        # Apache License 2.0
 └── README.md
 ```
@@ -139,14 +163,15 @@ lightweight-ai-pioneer/
 ## 安装部署
 
 ### 环境要求
-- Node.js 18+（推荐 v22）
-- SQLite（Node.js 内置，无需额外安装）
+- Node.js 18+（推荐 v22，需支持 `node:sqlite` 内置模块）
+- SQLite（Node.js 22+ 内置 `node:sqlite`，无需额外安装）
 - Agnes AI / 火山方舟 / 其他 OpenAI 格式 API Key
+- [可选] Electron 打包环境（Windows）
 
 ### 1. 克隆项目
 
 ```bash
-git clone <repository-url>
+git clone https://gitee.com/in_320253062/lightweight-ai-pioneer.git
 cd lightweight-ai-pioneer
 ```
 
@@ -167,9 +192,14 @@ AI_API_KEY=sk-你的API密钥
 AI_CHAT_MODEL=agnes-2.0-flash
 AI_IMAGE_MODEL=agnes-image-2.0-flash
 AI_VIDEO_MODEL=agnes-video-v2.0
+
+# 图生视频需要配置公网可访问地址
+PUBLIC_APP_BASE_URL=http://localhost:3000
 ```
 
 > 支持的 AI 服务商：Agnes AI、火山方舟、OpenAI 及任何兼容 OpenAI API 格式的服务商。
+>
+> `AI_CHAT_MODEL` 同时也作为视觉模型（`AI_VISION_MODEL`）的默认值。
 
 ### 4. 启动后端服务
 
@@ -189,7 +219,7 @@ npm install
 npm run dev
 ```
 
-前端开发服务器默认运行在 `http://localhost:5174`
+前端开发服务器默认运行在 `http://localhost:5174`（CORS 和 Vite 代理均基于此端口配置）
 
 ### 6. 生产构建
 
@@ -214,7 +244,7 @@ cd backen
 npm run dist            # 使用 electron-builder 打包
 ```
 
-打包产物位于 `backen/dist/`，支持自动更新（需配置更新服务器地址）。
+打包产物位于 `backen/dist/`，支持自动更新（需配置 `electron-builder.yml` 中的更新服务器地址）。
 
 ## 使用说明
 
@@ -223,6 +253,15 @@ npm run dist            # 使用 electron-builder 打包
 2. 访问前端页面 `http://localhost:5174`
 3. 注册新用户或使用已有账号登录
 4. 开始 AI 创作之旅
+
+### 默认登录账号
+
+| 角色 | 用户名 | 密码 |
+|------|--------|------|
+| **管理员** | `admin` | `admin` |
+| **普通用户** | `user` | `password` |
+
+> 首次启动时自动创建种子数据，密码使用 MD5 哈希存储。
 
 ### 核心功能操作
 
@@ -233,6 +272,7 @@ npm run dist            # 使用 electron-builder 打包
 | **AI 对话** | AI 助手 | 与 AI 进行智能交流，支持流式响应 |
 | **作品管理** | 我的作品 | 查看、编辑、删除个人作品 |
 | **作品浏览** | 作品广场 | 浏览公开作品，支持下载 |
+| **短剧创作** | 短剧工作台 | AI 辅助短剧章节与分镜头生成 |
 | **管理后台** | 管理员可见 | 用户管理、数据统计 |
 
 ## API 接口概览
@@ -267,6 +307,21 @@ npm run dist            # 使用 electron-builder 打包
 - `GET /ai/history` — 获取对话历史
 - `GET /ai/answer` — 获取最后一次回答
 
+### 短剧创作（`/api/short-drama`）
+- `POST /api/short-drama/projects` — 创建短剧项目
+- `GET /api/short-drama/projects` — 获取项目列表
+- `GET /api/short-drama/projects/:id` — 获取项目详情
+- `PUT /api/short-drama/projects/:id` — 更新项目
+- `DELETE /api/short-drama/projects/:id` — 删除项目
+- `POST /api/short-drama/projects/:id/generate` — AI 生成章节内容
+- `POST /api/short-drama/chapters` — 创建章节
+- `GET /api/short-drama/chapters/:id` — 获取章节
+- `PUT /api/short-drama/chapters/:id` — 更新章节
+- `POST /api/short-drama/assets` — 创建资产（角色/场景/道具）
+- `GET /api/short-drama/assets` — 获取资产列表
+- `POST /api/short-drama/storyboards` — 创建分镜头
+- `GET /api/short-drama/projects/:id/storyboards` — 获取项目分镜头列表
+
 ### 数据统计
 - `GET /api/stats` — 平台统计数据（管理员）
 - `GET /ai/keywords/stats` — 关键词热度统计
@@ -279,6 +334,11 @@ npm run dist            # 使用 electron-builder 打包
 - 后端遵循 Express.js RESTful API 最佳实践
 - 数据库操作使用参数化查询防止 SQL 注入
 - 异步操作统一使用 `async/await`
+
+### 跨平台架构说明
+- **浏览器模式**：独立启动后端 Express（:3000）和前端 Vite 开发服务器（:5174），前端通过代理访问后端
+- **Electron 模式**：`electron-main.js` 在内嵌浏览器窗口中启动 Express 服务器，前后端同进程运行
+- 路径解析由 `runtime-paths.js` 统一处理，开发与 Electron 模式下自动切换数据目录与上传目录
 
 ### 扩展开发建议
 - 添加新的 AI 模型支持（修改 `backen/config/ai.js`）
