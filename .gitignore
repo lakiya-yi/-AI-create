@@ -1,8 +1,6 @@
-backen/dist/win-unpacked/
+backen/dist/
 backen/data/*.db
 backen/uploads/
-backen/dist/win-unpacked/resources/app.asar.unpacked/data/
-backen/dist/win-unpacked/resources/app.asar.unpacked/uploads/
 backen/.env
 backen/mobile/node_modules/
 backen/mobile/platforms/
