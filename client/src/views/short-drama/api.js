@@ -151,6 +151,16 @@ export async function editStoryboardVideo(projectId, storyboardId, instruction) 
   return parseResponse(response)
 }
 
+export async function exportEditorTimeline(projectId, payload) {
+  const response = await fetch(`/api/short-drama/projects/${projectId}/editor/export`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return parseResponse(response)
+}
+
 export function mapProjectToForm(data) {
   const chapter = data.chapters?.[0]
   return {

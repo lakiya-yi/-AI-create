@@ -1,6 +1,10 @@
 const express = require('express');
 const axios = require('axios');
+const fs = require('fs');
+const path = require('path');
 const conn = require('../conn.js');
+const { getUploadsDir } = require('../runtime-paths');
+const { normalizePasswordForStorage } = require('../utils/password');
 
 const router = express.Router();
 
@@ -58,6 +62,26 @@ function mapWork(item) {
   };
 }
 
+function normalizeId(value) {
+  const id = Number(value);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+function normalizeRole(value) {
+  return value === 'admin' || value === 'user' ? value : null;
+}
+
+function escapeLikeKeyword(value) {
+  return String(value || '').replace(/[\\%_]/g, (char) => `\\${char}`);
+}
+
+function rejectInvalidId(res, label = 'ID') {
+  return res.status(400).json({
+    success: false,
+    message: `${label} 无效`,
+  });
+}
+
 function requireLogin(req, res) {
   if (!req.session.user) {
     res.status(401).json({
@@ -84,44 +108,73 @@ function requireAdmin(req, res) {
   return true;
 }
 
-function generateRandomImages(count) {
-  const images = [];
-  const categories = ['nature', 'city', 'abstract', 'animals', 'technology'];
-  const adjectives = ['beautiful', 'amazing', 'stunning', 'incredible', 'fantastic'];
+function getUploadPathFromUrl(mediaUrl = '') {
+  const rawUrl = String(mediaUrl || '').trim();
+  if (!rawUrl) return null;
 
-  for (let index = 0; index < count; index += 1) {
-    const category = categories[Math.floor(Math.random() * categories.length)];
-    const adjective = adjectives[Math.floor(Math.random() * adjectives.length)];
-    const seed = `${Date.now()}-${index}`;
-
-    images.push({
-      id: `random-${seed}`,
-      title: `${adjective} ${category}`,
-      description: `Randomly generated ${category} artwork`,
-      image_url: `https://picsum.photos/seed/${category}-${seed}/600/400`,
-      video_url: null,
-      media_type: 'image',
-      prompt: `Generate a ${adjective} ${category} image`,
-      tags: [category],
-      author: 0,
-      authorName: 'AI Demo',
-      views: Math.floor(Math.random() * 1000),
-      likes: Math.floor(Math.random() * 100),
-      downloads: Math.floor(Math.random() * 50),
-      is_public: 1,
-      created_at: new Date(Date.now() - Math.random() * 30 * 24 * 60 * 60 * 1000).toISOString(),
-      updated_at: new Date().toISOString(),
-      image: `https://picsum.photos/seed/${category}-${seed}/600/400`,
-      video: '',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    });
+  let pathname = rawUrl.split(/[?#]/)[0];
+  try {
+    const parsed = new URL(rawUrl);
+    pathname = parsed.pathname;
+  } catch (error) {
+    // Relative upload URLs are handled below.
   }
 
-  return images;
+  const match = pathname.match(/^\/uploads\/(.+)$/i);
+  if (!match) return null;
+
+  let relativePath = '';
+  try {
+    relativePath = decodeURIComponent(match[1]).replace(/[\\/]+/g, path.sep);
+  } catch (error) {
+    return null;
+  }
+
+  const uploadsDir = path.resolve(getUploadsDir());
+  const resolvedPath = path.resolve(uploadsDir, relativePath);
+  if (resolvedPath !== uploadsDir && !resolvedPath.startsWith(`${uploadsDir}${path.sep}`)) return null;
+  return resolvedPath;
+}
+
+function getExtensionFromValue(value = '', fallback = '') {
+  const cleanValue = String(value || '').split(/[?#]/)[0];
+  const ext = path.extname(cleanValue).replace(/^\./, '').toLowerCase();
+  return ext || fallback;
+}
+
+function getContentTypeByExtension(extension, isVideo) {
+  const typeMap = {
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    png: 'image/png',
+    webp: 'image/webp',
+    gif: 'image/gif',
+    mp4: 'video/mp4',
+    webm: 'video/webm',
+    mov: 'video/quicktime',
+  };
+  return typeMap[String(extension || '').toLowerCase()] || (isVideo ? 'video/mp4' : 'image/jpeg');
+}
+
+function normalizeDownloadFilename(title, extension) {
+  const normalizedExtension = String(extension || '').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'bin';
+  const safeTitle = String(title || 'artwork')
+    .replace(/[\r\n"\\/<>:*?|]+/g, '_')
+    .trim() || 'artwork';
+  return `${safeTitle}.${normalizedExtension}`;
+}
+
+function setDownloadHeaders(res, filename, contentType, contentLength) {
+  const fallbackName = filename.replace(/[^\x20-\x7E]+/g, '_').replace(/["\\]/g, '_') || 'artwork.bin';
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Content-Disposition', `attachment; filename="${fallbackName}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
+  if (contentLength) res.setHeader('Content-Length', contentLength);
 }
 
 async function fetchWorkById(id) {
+  const normalizedId = normalizeId(id);
+  if (!normalizedId) return null;
+
   const rows = await queryAsync(
     `
       SELECT
@@ -132,7 +185,7 @@ async function fetchWorkById(id) {
       WHERE works.id = ?
       LIMIT 1
     `,
-    [id]
+    [normalizedId]
   );
 
   return rows[0] || null;
@@ -140,7 +193,7 @@ async function fetchWorkById(id) {
 
 router.get('/works', async (req, res) => {
   try {
-    let data = await queryAsync(
+    const data = await queryAsync(
       `
         SELECT
           works.*,
@@ -152,13 +205,7 @@ router.get('/works', async (req, res) => {
       `
     );
 
-    data = data.map(mapWork);
-
-    if (data.length < 20) {
-      data = [...data, ...generateRandomImages(20 - data.length)];
-    }
-
-    res.json({ success: true, data });
+    res.json({ success: true, data: data.map(mapWork) });
   } catch (error) {
     console.error('Failed to fetch works:', error);
     res.status(500).json({
@@ -179,7 +226,10 @@ router.post('/user/login', async (req, res) => {
   }
 
   try {
-    const users = await queryAsync('SELECT * FROM users WHERE username = ? LIMIT 1', [username]);
+    const users = await queryAsync(
+      'SELECT id, username, password, role, email FROM users WHERE username = ? LIMIT 1',
+      [username]
+    );
     const user = users[0];
 
     if (!user) {
@@ -189,7 +239,8 @@ router.post('/user/login', async (req, res) => {
       });
     }
 
-    if (user.password !== password) {
+    const passwordHash = normalizePasswordForStorage(password);
+    if (String(user.password || '').toLowerCase() !== passwordHash) {
       return res.json({
         success: false,
         message: '密码错误',
@@ -219,6 +270,9 @@ router.post('/user/login', async (req, res) => {
 
 router.post('/user/regist', async (req, res) => {
   const { username, password } = req.body || {};
+  const requestedRole = normalizeRole(req.body?.role);
+  const canAssignRole = req.session.user?.role === 'admin';
+  const role = canAssignRole && requestedRole ? requestedRole : 'user';
 
   if (!username || !password) {
     return res.json({
@@ -241,17 +295,24 @@ router.post('/user/regist', async (req, res) => {
         INSERT INTO users (username, password, role, created_at)
         VALUES (?, ?, ?, CURRENT_TIMESTAMP)
       `,
-      [username, password, 'user']
+      [username, normalizePasswordForStorage(password), role]
     );
+
+    const createdUser = {
+      id: result.insertId,
+      username,
+      role,
+      email: '',
+    };
+
+    if (!req.session.user) {
+      req.session.user = createdUser;
+    }
 
     res.json({
       success: true,
       message: '注册成功',
-      user: {
-        id: result.insertId,
-        username,
-        role: 'user',
-      },
+      user: createdUser,
     });
   } catch (error) {
     console.error('Registration failed:', error);
@@ -296,7 +357,10 @@ router.get('/work-del/:id', async (req, res) => {
   if (!requireLogin(req, res)) return;
 
   try {
-    const work = await fetchWorkById(req.params.id);
+    const workId = normalizeId(req.params.id);
+    if (!workId) return rejectInvalidId(res, '作品 ID');
+
+    const work = await fetchWorkById(workId);
     if (!work) {
       return res.status(404).json({
         success: false,
@@ -311,7 +375,7 @@ router.get('/work-del/:id', async (req, res) => {
       });
     }
 
-    await queryAsync('DELETE FROM works WHERE id = ?', [req.params.id]);
+    await queryAsync('DELETE FROM works WHERE id = ?', [workId]);
 
     res.json({
       success: true,
@@ -328,7 +392,10 @@ router.get('/work-del/:id', async (req, res) => {
 
 router.post('/works/:id/download', async (req, res) => {
   try {
-    const work = await fetchWorkById(req.params.id);
+    const workId = normalizeId(req.params.id);
+    if (!workId) return rejectInvalidId(res, '作品 ID');
+
+    const work = await fetchWorkById(workId);
     if (!work) {
       return res.status(404).json({
         success: false,
@@ -346,19 +413,40 @@ router.post('/works/:id/download', async (req, res) => {
       });
     }
 
+    const localPath = getUploadPathFromUrl(mediaUrl);
+    if (localPath) {
+      if (!fs.existsSync(localPath) || !fs.statSync(localPath).isFile()) {
+        return res.status(404).json({
+          success: false,
+          message: isVideo ? '视频文件不存在' : '图片文件不存在',
+        });
+      }
+
+      const stats = fs.statSync(localPath);
+      const extension = getExtensionFromValue(localPath, isVideo ? 'mp4' : 'jpg');
+      const filename = normalizeDownloadFilename(work.title, extension);
+      setDownloadHeaders(res, filename, getContentTypeByExtension(extension, isVideo), stats.size);
+
+      await queryAsync('UPDATE works SET downloads = downloads + 1 WHERE id = ?', [workId]);
+      fs.createReadStream(localPath).pipe(res);
+      return;
+    }
+
     const response = await axios.get(mediaUrl, {
-      responseType: 'arraybuffer',
+      responseType: 'stream',
+      timeout: 30000,
+      headers: {
+        'User-Agent': 'lightweight-ai-pioneer/1.0',
+      },
     });
 
-    await queryAsync('UPDATE works SET downloads = downloads + 1 WHERE id = ?', [req.params.id]);
+    const extension = getExtensionFromValue(mediaUrl, isVideo ? 'mp4' : 'jpg');
+    const contentType = response.headers['content-type'] || getContentTypeByExtension(extension, isVideo);
+    const filename = normalizeDownloadFilename(work.title, extension);
 
-    const extension = isVideo ? 'mp4' : 'jpg';
-    const contentType = isVideo ? 'video/mp4' : 'image/jpeg';
-    const filename = encodeURIComponent(work.title || 'artwork') + `.${extension}`;
-
-    res.setHeader('Content-Type', contentType);
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    res.send(response.data);
+    setDownloadHeaders(res, filename, contentType, response.headers['content-length']);
+    await queryAsync('UPDATE works SET downloads = downloads + 1 WHERE id = ?', [workId]);
+    response.data.pipe(res);
   } catch (error) {
     console.error('Failed to download work:', error);
     res.status(500).json({
@@ -373,7 +461,10 @@ router.put('/works/:id', async (req, res) => {
   if (!requireLogin(req, res)) return;
 
   try {
-    const work = await fetchWorkById(req.params.id);
+    const workId = normalizeId(req.params.id);
+    if (!workId) return rejectInvalidId(res, '作品 ID');
+
+    const work = await fetchWorkById(workId);
     if (!work) {
       return res.status(404).json({
         success: false,
@@ -408,10 +499,10 @@ router.put('/works/:id', async (req, res) => {
         SET title = ?, description = ?, tags = ?, prompt = ?, is_public = ?, updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
       `,
-      [title, description, tags, prompt, isPublic ? 1 : 0, req.params.id]
+      [title, description, tags, prompt, isPublic ? 1 : 0, workId]
     );
 
-    const updated = await fetchWorkById(req.params.id);
+    const updated = await fetchWorkById(workId);
     res.json({
       success: true,
       message: '作品更新成功',
@@ -474,14 +565,14 @@ router.get('/admin/works', async (req, res) => {
     if (keyword) {
       conditions.push(`
         (
-          works.title LIKE ?
-          OR works.description LIKE ?
-          OR works.prompt LIKE ?
-          OR works.tags LIKE ?
-          OR users.username LIKE ?
+          works.title LIKE ? ESCAPE '\\'
+          OR works.description LIKE ? ESCAPE '\\'
+          OR works.prompt LIKE ? ESCAPE '\\'
+          OR works.tags LIKE ? ESCAPE '\\'
+          OR users.username LIKE ? ESCAPE '\\'
         )
       `);
-      const likeKeyword = `%${keyword}%`;
+      const likeKeyword = `%${escapeLikeKeyword(keyword)}%`;
       params.push(likeKeyword, likeKeyword, likeKeyword, likeKeyword, likeKeyword);
     }
 
@@ -515,7 +606,10 @@ router.patch('/admin/works/:id/visibility', async (req, res) => {
   if (!requireAdmin(req, res)) return;
 
   try {
-    const work = await fetchWorkById(req.params.id);
+    const workId = normalizeId(req.params.id);
+    if (!workId) return rejectInvalidId(res, '作品 ID');
+
+    const work = await fetchWorkById(workId);
     if (!work) {
       return res.status(404).json({
         success: false,
@@ -531,10 +625,10 @@ router.patch('/admin/works/:id/visibility', async (req, res) => {
         SET is_public = ?, updated_at = CURRENT_TIMESTAMP
         WHERE id = ?
       `,
-      [isPublic, req.params.id]
+      [isPublic, workId]
     );
 
-    const updated = await fetchWorkById(req.params.id);
+    const updated = await fetchWorkById(workId);
 
     res.json({
       success: true,
@@ -554,7 +648,10 @@ router.delete('/admin/works/:id', async (req, res) => {
   if (!requireAdmin(req, res)) return;
 
   try {
-    const work = await fetchWorkById(req.params.id);
+    const workId = normalizeId(req.params.id);
+    if (!workId) return rejectInvalidId(res, '作品 ID');
+
+    const work = await fetchWorkById(workId);
     if (!work) {
       return res.status(404).json({
         success: false,
@@ -562,7 +659,7 @@ router.delete('/admin/works/:id', async (req, res) => {
       });
     }
 
-    await queryAsync('DELETE FROM works WHERE id = ?', [req.params.id]);
+    await queryAsync('DELETE FROM works WHERE id = ?', [workId]);
 
     res.json({
       success: true,
@@ -676,7 +773,11 @@ router.get('/stats/charts', async (req, res) => {
 router.post('/update/:id', async (req, res) => {
   if (!requireAdmin(req, res)) return;
 
-  const { username, email, role } = req.body || {};
+  const userId = normalizeId(req.params.id);
+  if (!userId) return rejectInvalidId(res, '用户 ID');
+
+  const { username, email } = req.body || {};
+  const role = normalizeRole(req.body?.role);
 
   if (!username) {
     return res.status(400).json({
@@ -692,7 +793,7 @@ router.post('/update/:id', async (req, res) => {
         SET username = ?, email = ?, role = COALESCE(?, role)
         WHERE id = ?
       `,
-      [username, email || '', role || null, req.params.id]
+      [String(username).trim(), email || '', role || null, userId]
     );
 
     res.json({
@@ -712,14 +813,17 @@ router.get('/del/:id', async (req, res) => {
   if (!requireAdmin(req, res)) return;
 
   try {
-    if (Number(req.params.id) === 1) {
+    const userId = normalizeId(req.params.id);
+    if (!userId) return rejectInvalidId(res, '用户 ID');
+
+    if (userId === 1) {
       return res.status(400).json({
         success: false,
         message: '默认管理员账号不允许删除',
       });
     }
 
-    await queryAsync('DELETE FROM users WHERE id = ?', [req.params.id]);
+    await queryAsync('DELETE FROM users WHERE id = ?', [userId]);
 
     res.json({
       success: true,

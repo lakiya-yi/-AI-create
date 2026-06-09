@@ -12,6 +12,7 @@ const ShortDramaList = () => import('../views/short-drama/ShortDramaList.vue')
 const ShortDramaForm = () => import('../views/short-drama/ShortDramaForm.vue')
 const ShortDramaWorkflow = () => import('../views/short-drama/ShortDramaWorkflow.vue')
 const ShortDramaResults = () => import('../views/short-drama/ShortDramaResults.vue')
+const ShortDramaEditor = () => import('../views/short-drama/ShortDramaEditor.vue')
 
 const routes = [
   {
@@ -78,6 +79,11 @@ const routes = [
         path: 'projects/:projectId/results',
         name: 'ShortDramaResults',
         component: ShortDramaResults
+      },
+      {
+        path: 'projects/:projectId/editor',
+        name: 'ShortDramaEditor',
+        component: ShortDramaEditor
       }
     ]
   },

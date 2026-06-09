@@ -4,3 +4,8 @@ backen/uploads/
 backen/dist/win-unpacked/resources/app.asar.unpacked/data/
 backen/dist/win-unpacked/resources/app.asar.unpacked/uploads/
 backen/.env
+backen/mobile/node_modules/
+backen/mobile/platforms/
+backen/mobile/plugins/
+backen/mobile/www/nodejs-project/
+backen/mobile/www/NODEJS_MOBILE_BUILD_NATIVE_MODULES_VALUE.txt

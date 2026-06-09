@@ -63,6 +63,7 @@
         <div class="card-actions">
           <el-button size="small" @click="$router.push(`/short-drama/projects/${project.id}/edit`)">编辑</el-button>
           <el-button size="small" type="primary" @click="$router.push(`/short-drama/projects/${project.id}/workflow`)">工作流</el-button>
+          <el-button size="small" type="success" @click="$router.push(`/short-drama/projects/${project.id}/editor`)">剪辑台</el-button>
           <el-button size="small" @click="$router.push(`/short-drama/projects/${project.id}/results`)">结果</el-button>
         </div>
       </article>

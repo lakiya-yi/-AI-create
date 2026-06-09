@@ -38,8 +38,8 @@ CREATE TABLE `users` (
 --
 
 INSERT INTO `users` (`id`, `username`, `email`, `password`, `role`, `avatar_url`, `bio`, `created_at`, `updated_at`, `token`, `status`) VALUES
-(1, 'w6', '10086@qq.com', '666666', 'admin', 'https://pic1.zhimg.com/80/v2-6afa72220d29f045c15217aa6b275808_720w.webp', NULL, '2025-08-24 13:20:39', '2025-08-25 15:02:53', NULL, 'active'),
-(9, 'admin', '6666@11', '000000', 'user', 'https://pic1.zhimg.com/80/v2-6afa72220d29f045c15217aa6b275808_720w.webp', NULL, '2025-08-25 15:02:20', '2025-08-25 15:47:42', NULL, 'active');
+(1, 'w6', '10086@qq.com', 'f379eaf3c831b04de153469d1bec345e', 'admin', 'https://pic1.zhimg.com/80/v2-6afa72220d29f045c15217aa6b275808_720w.webp', NULL, '2025-08-24 13:20:39', '2025-08-25 15:02:53', NULL, 'active'),
+(9, 'admin', '6666@11', '670b14728ad9902aecba32e22fa4f6bd', 'user', 'https://pic1.zhimg.com/80/v2-6afa72220d29f045c15217aa6b275808_720w.webp', NULL, '2025-08-25 15:02:20', '2025-08-25 15:47:42', NULL, 'active');
 
 -- --------------------------------------------------------
 

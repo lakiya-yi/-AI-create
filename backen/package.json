@@ -22,7 +22,12 @@
     "start": "node server.js",
     "desktop": "electron .",
     "pack": "npm run clean:dist && electron-builder --dir",
-    "dist": "npm run clean:dist && electron-builder --publish never"
+    "dist": "npm run clean:dist && electron-builder --publish never",
+    "mobile:install": "npm install --prefix mobile",
+    "mobile:android:add": "npm run platform:add:android --prefix mobile",
+    "mobile:android": "npm run build:android --prefix mobile",
+    "mobile:android:release": "npm run build:android:release --prefix mobile",
+    "mobile:android:run": "npm run run:android --prefix mobile"
   },
   "devDependencies": {
     "electron": "^42.3.3",

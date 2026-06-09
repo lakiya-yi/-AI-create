@@ -19,6 +19,7 @@
         >
           一键补齐流程
         </el-button>
+        <el-button @click="$router.push(`/short-drama/projects/${projectId}/editor`)">剪辑台</el-button>
         <el-button @click="$router.push(`/short-drama/projects/${projectId}/results`)">结果页</el-button>
       </div>
     </section>

@@ -10,6 +10,10 @@ function getElectronAppSafely() {
 }
 
 function resolveBaseDir() {
+  if (process.env.MOBILE_APP_DATA_DIR) {
+    return process.env.MOBILE_APP_DATA_DIR;
+  }
+
   const electronApp = getElectronAppSafely();
 
   if (electronApp?.isPackaged) {

@@ -3,6 +3,7 @@ require('dotenv').config();
 const path = require('path');
 const { DatabaseSync } = require('node:sqlite');
 const { getDataDir } = require('./runtime-paths');
+const { isMd5Hash, normalizePasswordForStorage } = require('./utils/password');
 
 const dataDir = getDataDir();
 
@@ -53,6 +54,19 @@ async function ensureColumn(tableName, columnName, alterSql) {
 
   if (!exists) {
     await queryAsync(alterSql);
+  }
+}
+
+async function migrateUserPasswordsToMd5() {
+  const users = await queryAsync('SELECT id, password FROM users');
+
+  for (const user of users) {
+    if (!isMd5Hash(user.password)) {
+      await queryAsync(
+        'UPDATE users SET password = ? WHERE id = ?',
+        [normalizePasswordForStorage(user.password), user.id]
+      );
+    }
   }
 }
 
@@ -243,7 +257,7 @@ async function initializeDatabase() {
         INSERT INTO users (username, password, role, email, created_at)
         VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
       `,
-      ['admin', 'admin', 'admin', 'admin@example.com']
+      ['admin', normalizePasswordForStorage('admin'), 'admin', 'admin@example.com']
     );
 
     await queryAsync(
@@ -251,9 +265,11 @@ async function initializeDatabase() {
         INSERT INTO users (username, password, role, email, created_at)
         VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
       `,
-      ['user', 'password', 'user', 'user@example.com']
+      ['user', normalizePasswordForStorage('password'), 'user', 'user@example.com']
     );
   }
+
+  await migrateUserPasswordsToMd5();
 }
 
 initializeDatabase().catch((error) => {

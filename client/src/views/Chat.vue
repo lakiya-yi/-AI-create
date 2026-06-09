@@ -92,9 +92,7 @@
               <strong>{{ message.role === 'user' ? '我' : 'AI 助手' }}</strong>
               <span>{{ formatTime(message.created_at || message.timestamp) }}</span>
             </div>
-            <div class="message-bubble">
-              {{ message.content }}
-            </div>
+            <div class="message-bubble markdown-content" v-html="renderMarkdown(message.content)"></div>
           </div>
         </article>
 
@@ -105,9 +103,10 @@
               <strong>AI 助手</strong>
               <span>思考中</span>
             </div>
-            <div class="message-bubble loading-bubble">
-              {{ pendingAssistantText || '正在组织回复...' }}
-            </div>
+            <div
+              class="message-bubble loading-bubble markdown-content"
+              v-html="renderMarkdown(pendingAssistantText || '正在组织回复...')"
+            ></div>
           </div>
         </div>
       </main>
@@ -136,8 +135,35 @@
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import MarkdownIt from 'markdown-it'
+import DOMPurify from 'dompurify'
 
 const router = useRouter()
+const markdown = new MarkdownIt({
+  html: false,
+  linkify: true,
+  breaks: true,
+})
+
+const defaultLinkOpenRenderer = markdown.renderer.rules.link_open || ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options))
+markdown.renderer.rules.link_open = (tokens, idx, options, env, self) => {
+  const token = tokens[idx]
+  const targetIndex = token.attrIndex('target')
+  if (targetIndex < 0) {
+    token.attrPush(['target', '_blank'])
+  } else {
+    token.attrs[targetIndex][1] = '_blank'
+  }
+
+  const relIndex = token.attrIndex('rel')
+  if (relIndex < 0) {
+    token.attrPush(['rel', 'noopener noreferrer'])
+  } else {
+    token.attrs[relIndex][1] = 'noopener noreferrer'
+  }
+
+  return defaultLinkOpenRenderer(tokens, idx, options, env, self)
+}
 
 const API_BASE = '/ai'
 const conversationKeyword = ref('')
@@ -165,6 +191,12 @@ const activeConversationTitle = computed(() => {
 
 function saveSystemPrompt() {
   localStorage.setItem('ai_system_prompt_v2', systemPrompt.value)
+}
+
+function renderMarkdown(content) {
+  return DOMPurify.sanitize(markdown.render(String(content || '')), {
+    USE_PROFILES: { html: true },
+  })
 }
 
 async function fetchConversationList() {
@@ -400,9 +432,11 @@ onMounted(async () => {
 
 <style scoped lang="scss">
 .chat-page {
-  min-height: 100vh;
+  height: 100vh;
+  min-height: 0;
   display: grid;
   grid-template-columns: 320px 1fr;
+  overflow: hidden;
   background:
     radial-gradient(circle at top left, rgba(14, 165, 233, 0.1), transparent 28%),
     radial-gradient(circle at bottom right, rgba(16, 185, 129, 0.08), transparent 22%),
@@ -417,6 +451,9 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .sidebar-header,
@@ -448,10 +485,13 @@ onMounted(async () => {
   display: grid;
   gap: 10px;
   overflow: auto;
+  min-height: 0;
+  align-content: start;
 }
 
 .conversation-item {
   width: 100%;
+  min-width: 0;
   text-align: left;
   border: 1px solid var(--border-color);
   border-radius: 16px;
@@ -482,7 +522,9 @@ onMounted(async () => {
 .chat-main {
   display: grid;
   grid-template-rows: auto auto 1fr auto;
-  min-height: 100vh;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .chat-header,
@@ -502,12 +544,14 @@ onMounted(async () => {
   display: grid;
   gap: 16px;
   align-content: start;
+  min-height: 0;
 }
 
 .message-item {
   display: flex;
   gap: 12px;
-  max-width: 920px;
+  width: min(100%, 920px);
+  min-width: 0;
 }
 
 .message-item.user {
@@ -531,10 +575,13 @@ onMounted(async () => {
 .message-body {
   display: grid;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .message-meta {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   color: var(--text-muted);
   font-size: 0.78rem;
@@ -546,7 +593,9 @@ onMounted(async () => {
   background: rgba(255, 255, 255, 0.06);
   color: var(--text-primary);
   line-height: 1.7;
-  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-width: 100%;
 }
 
 .message-item.user .message-bubble {
@@ -555,6 +604,144 @@ onMounted(async () => {
 
 .loading-bubble {
   opacity: 0.85;
+}
+
+.markdown-content {
+  :deep(p) {
+    margin: 0 0 0.75em;
+  }
+
+  :deep(p:last-child),
+  :deep(ul:last-child),
+  :deep(ol:last-child),
+  :deep(pre:last-child),
+  :deep(blockquote:last-child),
+  :deep(table:last-child),
+  :deep(hr:last-child) {
+    margin-bottom: 0;
+  }
+
+  :deep(h1),
+  :deep(h2),
+  :deep(h3),
+  :deep(h4) {
+    margin: 0.9em 0 0.45em;
+    color: var(--text-primary);
+    line-height: 1.35;
+    letter-spacing: 0;
+  }
+
+  :deep(h1:first-child),
+  :deep(h2:first-child),
+  :deep(h3:first-child),
+  :deep(h4:first-child) {
+    margin-top: 0;
+  }
+
+  :deep(h1) {
+    font-size: 1.35rem;
+  }
+
+  :deep(h2) {
+    font-size: 1.2rem;
+  }
+
+  :deep(h3) {
+    font-size: 1.08rem;
+  }
+
+  :deep(h4) {
+    font-size: 1rem;
+  }
+
+  :deep(ul),
+  :deep(ol) {
+    margin: 0 0 0.75em;
+    padding-left: 1.25em;
+  }
+
+  :deep(li + li) {
+    margin-top: 0.25em;
+  }
+
+  :deep(a) {
+    color: #67e8f9;
+    text-decoration: none;
+    border-bottom: 1px solid rgba(103, 232, 249, 0.35);
+  }
+
+  :deep(a:hover) {
+    color: #a7f3d0;
+    border-bottom-color: rgba(167, 243, 208, 0.55);
+  }
+
+  :deep(code) {
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 6px;
+    padding: 0.08em 0.35em;
+    background: rgba(2, 6, 23, 0.5);
+    color: #e2e8f0;
+    font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+    font-size: 0.92em;
+  }
+
+  :deep(pre) {
+    max-width: 100%;
+    margin: 0 0 0.8em;
+    padding: 12px;
+    overflow-x: auto;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 10px;
+    background: rgba(2, 6, 23, 0.68);
+  }
+
+  :deep(pre code) {
+    display: block;
+    min-width: max-content;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    white-space: pre;
+  }
+
+  :deep(blockquote) {
+    margin: 0 0 0.8em;
+    padding: 0.1em 0 0.1em 0.9em;
+    border-left: 3px solid rgba(103, 232, 249, 0.48);
+    color: var(--text-secondary);
+  }
+
+  :deep(table) {
+    display: block;
+    max-width: 100%;
+    margin: 0 0 0.8em;
+    overflow-x: auto;
+    border-collapse: collapse;
+  }
+
+  :deep(th),
+  :deep(td) {
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    padding: 6px 9px;
+    white-space: nowrap;
+  }
+
+  :deep(th) {
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-primary);
+  }
+
+  :deep(img) {
+    max-width: 100%;
+    height: auto;
+    border-radius: 10px;
+  }
+
+  :deep(hr) {
+    margin: 0.9em 0;
+    border: 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+  }
 }
 
 .composer {
@@ -578,11 +765,65 @@ onMounted(async () => {
 @media (max-width: 960px) {
   .chat-page {
     grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
   }
 
   .conversation-sidebar {
     border-right: none;
     border-bottom: 1px solid var(--border-color);
+    max-height: 38vh;
+  }
+
+  .chat-main {
+    min-height: 70vh;
+  }
+}
+
+@media (max-width: 640px) {
+  .conversation-sidebar,
+  .chat-header,
+  .system-bar,
+  .composer,
+  .message-panel {
+    padding: 14px;
+  }
+
+  .sidebar-header,
+  .chat-header,
+  .header-actions,
+  .composer-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .sidebar-header :deep(.el-button),
+  .header-actions :deep(.el-button),
+  .composer-actions :deep(.el-button) {
+    width: 100%;
+  }
+
+  .chat-header h1 {
+    font-size: 1.35rem;
+  }
+
+  .message-item {
+    gap: 8px;
+  }
+
+  .message-avatar {
+    width: 34px;
+    height: 34px;
+    border-radius: 12px;
+    font-size: 0.82rem;
+  }
+
+  .message-bubble {
+    padding: 12px 13px;
+    border-radius: 14px;
+    line-height: 1.65;
   }
 }
 </style>

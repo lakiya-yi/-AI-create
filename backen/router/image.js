@@ -91,6 +91,79 @@ function extractChatTextContent(message) {
   return '';
 }
 
+function parseJsonObjectFromText(rawText) {
+  const text = String(rawText || '').trim();
+  if (!text) return null;
+
+  const jsonTextMatch = text.match(/\{[\s\S]*\}/);
+  const jsonText = jsonTextMatch ? jsonTextMatch[0] : text;
+
+  try {
+    return JSON.parse(jsonText);
+  } catch (error) {
+    return null;
+  }
+}
+
+function fallbackWorkMetadata(prompt, mediaType = 'image') {
+  const cleanPrompt = sanitizePromptText(prompt);
+  const title = cleanPrompt
+    .replace(/[，。！？；、,.!?;:]+/g, ' ')
+    .trim()
+    .slice(0, 24) || (mediaType === 'video' ? 'AI 视频作品' : 'AI 图片作品');
+
+  const tags = cleanPrompt
+    .split(/[,\n，。！？；、\s]+/)
+    .map((item) => item.trim())
+    .filter((item) => item.length >= 2 && item.length <= 12)
+    .slice(0, 6);
+
+  return {
+    title,
+    tags: [...new Set(tags)].slice(0, 6),
+  };
+}
+
+async function analyzePromptMetadata(prompt, mediaType = 'image') {
+  const cleanPrompt = sanitizePromptText(prompt);
+  if (!cleanPrompt) return fallbackWorkMetadata('', mediaType);
+
+  try {
+    const completion = await openai.chat.completions.create({
+      model: aiConfig.models.chat,
+      temperature: 0.2,
+      messages: [
+        {
+          role: 'system',
+          content:
+            '你是 AI 创作平台的作品编目助手。请从用户提示词中提取适合保存作品的标题和标签。只返回严格 JSON，不要 markdown，不要解释。',
+        },
+        {
+          role: 'user',
+          content: `作品类型：${mediaType === 'video' ? '视频' : '图片'}\n提示词：${cleanPrompt}\n\n返回 JSON 字段：title 字符串，tags 字符串数组。要求：title 为中文或用户提示词主要语言，8-24 字；tags 3-6 个，每个 2-8 字，包含主体、风格、场景、镜头/画风等关键信息。`,
+        },
+      ],
+    });
+
+    const rawText = extractChatTextContent(completion?.choices?.[0]?.message);
+    const parsed = parseJsonObjectFromText(rawText);
+    const fallback = fallbackWorkMetadata(cleanPrompt, mediaType);
+    const title = truncateText(parsed?.title || fallback.title, 40);
+    const tags = normalizeTags(parsed?.tags)
+      .map((item) => truncateText(item, 12))
+      .filter(Boolean)
+      .slice(0, 6);
+
+    return {
+      title,
+      tags: tags.length ? [...new Set(tags)] : fallback.tags,
+    };
+  } catch (error) {
+    console.warn('Prompt metadata analysis failed:', error?.message || error);
+    return fallbackWorkMetadata(cleanPrompt, mediaType);
+  }
+}
+
 async function analyzeReferenceImage(imageUrl) {
   const completion = await openai.chat.completions.create({
     model: aiConfig.models.vision,
@@ -124,11 +197,13 @@ async function analyzeReferenceImage(imageUrl) {
   const rawText = extractChatTextContent(completion?.choices?.[0]?.message);
   if (!rawText) return null;
 
-  const jsonTextMatch = rawText.match(/\{[\s\S]*\}/);
-  const jsonText = jsonTextMatch ? jsonTextMatch[0] : rawText;
+  const parsed = parseJsonObjectFromText(rawText);
+  if (!parsed) {
+    console.warn('Failed to parse reference image analysis:', rawText);
+    return null;
+  }
 
   try {
-    const parsed = JSON.parse(jsonText);
     return {
       subject: truncateText(parsed?.subject, 120),
       scene: truncateText(parsed?.scene, 120),
@@ -141,7 +216,6 @@ async function analyzeReferenceImage(imageUrl) {
       preservedDetails: truncateText(parsed?.preserved_details, 200),
     };
   } catch (error) {
-    console.warn('Failed to parse reference image analysis:', rawText);
     return null;
   }
 }
@@ -619,6 +693,36 @@ router.get('/ts', async (req, res) => {
   }
 });
 
+router.post('/prompt-metadata', async (req, res) => {
+  if (!requireLogin(req, res)) return;
+
+  try {
+    const { prompt, mediaType = 'image' } = req.body || {};
+    const cleanPrompt = sanitizePromptText(prompt);
+
+    if (!cleanPrompt) {
+      return res.status(400).json({
+        success: false,
+        message: '提示词不能为空',
+      });
+    }
+
+    const metadata = await analyzePromptMetadata(cleanPrompt, mediaType === 'video' ? 'video' : 'image');
+
+    res.json({
+      success: true,
+      data: metadata,
+    });
+  } catch (error) {
+    console.error('Prompt metadata analysis failed:', error);
+    res.status(500).json({
+      success: false,
+      message: '提示词解析失败',
+      error: getAiErrorMessage(error),
+    });
+  }
+});
+
 router.post('/generate-from-image', async (req, res) => {
   if (!requireLogin(req, res)) return;
 
@@ -645,7 +749,11 @@ router.post('/generate-from-image', async (req, res) => {
       model: aiConfig.models.image,
       prompt: enhancedPrompt,
       size,
-      image: imageUrl,
+      tags: ['img2img'],
+      extra_body: {
+        image: [imageUrl],
+        response_format: 'url',
+      },
     });
 
     const images = extractImageUrls(response);
@@ -1470,6 +1578,9 @@ router.post('/generate-video', async (req, res) => {
 
     if (resolvedImageUrl) {
       payload.image = resolvedImageUrl;
+      payload.extra_body = {
+        image: [resolvedImageUrl],
+      };
     }
 
     const task = await createVideoTask(payload);

@@ -258,6 +258,7 @@ const resultImages = ref([])
 const resultVideo = ref('')
 const generatingImage = ref(false)
 const generatingVideo = ref(false)
+const analyzingPrompt = ref(false)
 const videoTaskId = ref('')
 const videoProgress = ref(0)
 const MAX_REFERENCE_IMAGE_SIZE = 10 * 1024 * 1024
@@ -277,7 +278,7 @@ const videoOptions = reactive({
   duration: 5,
 })
 
-const isGenerating = computed(() => generatingImage.value || generatingVideo.value)
+const isGenerating = computed(() => generatingImage.value || generatingVideo.value || analyzingPrompt.value)
 
 const modePlaceholder = computed(() => {
   if (creationMode.value === 'image') {
@@ -353,9 +354,7 @@ const ensureLoggedIn = async () => {
 
 const applySuggestion = (suggestion) => {
   prompt.value = suggestion
-  if (!title.value) {
-    title.value = suggestion.slice(0, 24)
-  }
+  fillPromptMetadata({ force: false })
 }
 
 const parseJsonResponse = async (response) => {
@@ -412,11 +411,70 @@ const removeReferenceImage = () => {
   ElMessage.info('已移除参考图')
 }
 
+const normalizeMetadataTags = (tags) => {
+  if (Array.isArray(tags)) {
+    return tags.map((item) => String(item || '').trim()).filter(Boolean)
+  }
+
+  return String(tags || '')
+    .split(/[,\n，、]/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
+const fillPromptMetadata = async ({ force = false } = {}) => {
+  const cleanPrompt = prompt.value.trim()
+  if (!cleanPrompt) return
+
+  const shouldFillTitle = force || !title.value.trim()
+  const shouldFillTags = force || !tagsInput.value.trim()
+  if (!shouldFillTitle && !shouldFillTags) return
+
+  analyzingPrompt.value = true
+  try {
+    const response = await fetch('/ai/prompt-metadata', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        prompt: cleanPrompt,
+        mediaType: creationMode.value,
+      }),
+    })
+
+    const result = await parseJsonResponse(response)
+    if (!response.ok || !result.success) {
+      throw new Error(result.message || '提示词解析失败')
+    }
+
+    const metadata = result.data || {}
+    if (shouldFillTitle && metadata.title) {
+      title.value = String(metadata.title).trim().slice(0, 80)
+    }
+
+    const tags = normalizeMetadataTags(metadata.tags).slice(0, 6)
+    if (shouldFillTags && tags.length) {
+      tagsInput.value = tags.join(', ')
+    }
+  } catch (error) {
+    console.warn('Prompt metadata fill failed:', error)
+    if (shouldFillTitle && !title.value.trim()) {
+      title.value = cleanPrompt.slice(0, 24)
+    }
+  } finally {
+    analyzingPrompt.value = false
+  }
+}
+
 const handleGenerate = async () => {
   if (!prompt.value.trim()) {
     ElMessage.warning('请先输入提示词')
     return
   }
+
+  await fillPromptMetadata({ force: false })
 
   if (!title.value.trim()) {
     title.value = prompt.value.trim().slice(0, 24)

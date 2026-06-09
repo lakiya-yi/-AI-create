@@ -1,0 +1,27 @@
+{
+  "name": "lightweight-ai-pioneer-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "prepare:node": "node ../scripts/prepare-mobile.js",
+    "prepare:android": "node scripts/ensure-android-platform.js",
+    "platform:add:android": "cordova platform add android@15.0.0",
+    "platform:prepare": "cordova prepare android",
+    "build:android": "npm run prepare:node && npm run prepare:android && cordova build android",
+    "build:android:release": "npm run prepare:node && npm run prepare:android && cordova build android --release",
+    "run:android": "npm run prepare:node && npm run prepare:android && cordova run android"
+  },
+  "devDependencies": {
+    "@red-mobile/nodejs-mobile-cordova": "^3.4.2",
+    "cordova": "^13.0.0",
+    "cordova-android": "^15.0.0"
+  },
+  "cordova": {
+    "platforms": [
+      "android"
+    ],
+    "plugins": {
+      "@red-mobile/nodejs-mobile-cordova": {}
+    }
+  }
+}

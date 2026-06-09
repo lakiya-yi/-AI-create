@@ -1,4 +1,4 @@
-const express = require('express');
+﻿const express = require('express');
 const axios = require('axios');
 const fs = require('fs');
 const path = require('path');
@@ -471,6 +471,34 @@ function runFfmpeg(args) {
   });
 }
 
+function hasAudioStream(inputPath) {
+  return new Promise((resolve) => {
+    const child = spawn(
+      'ffprobe',
+      [
+        '-v',
+        'error',
+        '-select_streams',
+        'a:0',
+        '-show_entries',
+        'stream=codec_type',
+        '-of',
+        'default=noprint_wrappers=1:nokey=1',
+        inputPath,
+      ],
+      { windowsHide: true }
+    );
+    let stdout = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString();
+    });
+    child.on('error', () => resolve(false));
+    child.on('close', (code) => {
+      resolve(code === 0 && stdout.toLowerCase().includes('audio'));
+    });
+  });
+}
+
 function clampNumber(value, min, max, fallback) {
   const number = Number(value);
   if (!Number.isFinite(number)) return fallback;
@@ -580,6 +608,196 @@ function buildFfmpegEditArgs(inputPath, outputPath, plan) {
 
   args.push(outputPath);
   return args;
+}
+
+function serializeTags(tags) {
+  if (!tags) return '[]';
+  if (Array.isArray(tags)) return JSON.stringify(tags.map((tag) => String(tag || '').trim()).filter(Boolean));
+  if (typeof tags === 'string') {
+    return JSON.stringify(
+      tags
+        .split(/[,\n]+/)
+        .map((tag) => tag.trim())
+        .filter(Boolean)
+    );
+  }
+  return '[]';
+}
+
+function getTargetVideoSize(videoRatio = '9:16') {
+  const { width, height } = parseVideoSizeByRatio(videoRatio);
+  return { width, height };
+}
+
+function escapeDrawText(value = '') {
+  return String(value || '').replace(/[\\:']/g, '\\$&');
+}
+
+function buildEditorClipArgs(inputPath, outputPath, plan, targetSize, hasAudio) {
+  const args = ['-y'];
+  if (plan.start > 0) args.push('-ss', String(plan.start));
+  if (plan.duration > 0) args.push('-t', String(plan.duration));
+  args.push('-i', inputPath);
+  const needsSilentAudio = plan.mute || !hasAudio;
+  if (needsSilentAudio) {
+    args.push('-f', 'lavfi', '-t', String(plan.duration || 6), '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100');
+  }
+
+  const videoFilters = [];
+  if (plan.crop === '9:16') {
+    videoFilters.push('crop=ih*9/16:ih');
+  } else if (plan.crop === '16:9') {
+    videoFilters.push('crop=iw:iw*9/16');
+  } else if (plan.crop === '1:1') {
+    videoFilters.push('crop=min(iw\\,ih):min(iw\\,ih)');
+  }
+  if (plan.speed !== 1) {
+    videoFilters.push(`setpts=${(1 / plan.speed).toFixed(5)}*PTS`);
+  }
+  if (plan.caption) {
+    videoFilters.push(`drawtext=text='${escapeDrawText(plan.caption)}':x=(w-text_w)/2:y=h-(text_h*2):fontsize=30:fontcolor=white:borderw=2`);
+  }
+  videoFilters.push(`scale=${targetSize.width}:${targetSize.height}:force_original_aspect_ratio=decrease`);
+  videoFilters.push(`pad=${targetSize.width}:${targetSize.height}:(ow-iw)/2:(oh-ih)/2`);
+  videoFilters.push('setsar=1');
+  videoFilters.push('fps=30');
+  videoFilters.push('format=yuv420p');
+
+  args.push('-vf', videoFilters.join(','));
+  args.push('-map', '0:v:0');
+  if (needsSilentAudio) {
+    args.push('-map', '1:a:0');
+  } else {
+    const audioFilters = [];
+    if (plan.speed !== 1 && plan.speed >= 0.5 && plan.speed <= 2) audioFilters.push(`atempo=${plan.speed}`);
+    if (plan.volume !== 1) audioFilters.push(`volume=${plan.volume}`);
+    if (audioFilters.length) args.push('-af', audioFilters.join(','));
+    args.push('-map', '0:a:0');
+  }
+  args.push(
+    '-c:v',
+    'libx264',
+    '-preset',
+    'veryfast',
+    '-crf',
+    '23',
+    '-pix_fmt',
+    'yuv420p',
+    '-c:a',
+    'aac',
+    '-ar',
+    '44100',
+    '-ac',
+    '2',
+    '-b:a',
+    '128k',
+    '-shortest',
+    '-movflags',
+    '+faststart',
+    outputPath
+  );
+  return args;
+}
+
+function buildEditorConcatArgs(filePaths = [], outputPath) {
+  const args = ['-y'];
+  filePaths.forEach((filePath) => {
+    args.push('-i', filePath);
+  });
+
+  const inputs = filePaths.map((_, index) => `[${index}:v:0][${index}:a:0]`).join('');
+  args.push(
+    '-filter_complex',
+    `${inputs}concat=n=${filePaths.length}:v=1:a=1[outv][outa]`,
+    '-map',
+    '[outv]',
+    '-map',
+    '[outa]',
+    '-c:v',
+    'libx264',
+    '-preset',
+    'veryfast',
+    '-crf',
+    '23',
+    '-pix_fmt',
+    'yuv420p',
+    '-c:a',
+    'aac',
+    '-ar',
+    '44100',
+    '-ac',
+    '2',
+    '-b:a',
+    '128k',
+    '-movflags',
+    '+faststart',
+    outputPath
+  );
+  return args;
+}
+
+async function insertExportedWork(userId, project, videoUrl, payload, timelineLength) {
+  const createdAt = new Date().toISOString();
+  const title = cleanText(payload.title || `${project.title || 'AI短剧'} 剪辑版`, 120);
+  const description = cleanText(payload.description || `由 AI 短剧剪辑台导出的 ${timelineLength} 段成片。`, 1000);
+  const prompt = cleanText(payload.prompt || [project.title, project.synopsis, project.style].filter(Boolean).join('\n'), 6000) || title;
+  const tags = serializeTags(payload.tags || ['AI短剧', '剪辑台', project.title].filter(Boolean));
+
+  const result = await queryAsync(
+    `
+      INSERT INTO works
+      (
+        title, description, image_url, video_url, media_type,
+        tags, prompt, author, is_public, created_at, updated_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `,
+    [
+      title,
+      description,
+      null,
+      videoUrl,
+      'video',
+      tags,
+      prompt,
+      userId,
+      Number(payload.isPublic) ? 1 : 0,
+      createdAt,
+      createdAt,
+    ]
+  );
+
+  return {
+    id: result.insertId,
+    title,
+    description,
+    video_url: videoUrl,
+    media_type: 'video',
+    tags: parseJsonSafe(tags, []),
+    prompt,
+    author: userId,
+    is_public: Number(payload.isPublic) ? 1 : 0,
+    created_at: createdAt,
+    updated_at: createdAt,
+  };
+}
+
+function normalizeEditorTimeline(items = []) {
+  if (!Array.isArray(items)) return [];
+  return items
+    .map((item) => ({
+      clipId: cleanText(item?.clipId || '', 120),
+      storyboardId: Number(item?.storyboardId || item?.id),
+      start: item?.start,
+      duration: item?.duration,
+      speed: item?.speed,
+      mute: item?.mute,
+      volume: item?.volume,
+      crop: item?.crop,
+      caption: cleanText(item?.caption || '', 200),
+    }))
+    .filter((item) => Number.isInteger(item.storyboardId) && item.storyboardId > 0)
+    .slice(0, 60);
 }
 
 async function fetchProjectForUser(projectId, user) {
@@ -761,7 +979,7 @@ function getStagePrompt(stage, project, chapters = []) {
     [STAGES.videoPrompts]: {
       system: `${common}\nConvert storyboards into video prompts.`,
       user:
-        `请按每个镜头输出视频提示词 JSON 数组，字段：episode_no, shot_no, action_cn, video_prompt_en, camera_motion, duration_seconds, negative_prompt。`,
+        '请按每个镜头输出视频提示词 JSON 数组，字段：episode_no, shot_no, action_cn, video_prompt_en, camera_motion, duration_seconds, negative_prompt。',
     },
   };
 
@@ -1768,6 +1986,70 @@ router.post('/projects/:projectId/storyboards/:storyboardId/edit-video', async (
       success: false,
       message: error.message || '视频剪辑失败',
     });
+  }
+});
+
+router.post('/projects/:projectId/editor/export', async (req, res) => {
+  if (!requireLogin(req, res)) return;
+
+  const generatedFiles = [];
+
+  try {
+    const project = await fetchProjectForUser(req.params.projectId, req.session.user);
+    if (!project) {
+      return res.status(404).json({ success: false, message: '短剧项目不存在' });
+    }
+
+    const payload = req.body || {};
+    const normalizedTimeline = normalizeEditorTimeline(payload.timeline);
+
+    if (!normalizedTimeline.length) {
+      return res.status(400).json({ success: false, message: '请先把分镜视频拖入剪辑台' });
+    }
+
+    const targetSize = getTargetVideoSize(project.video_ratio);
+    const outputDir = getShortDramaVideoDir();
+
+    for (let index = 0; index < normalizedTimeline.length; index += 1) {
+      const clip = normalizedTimeline[index];
+      const resolved = await resolveStoryboardVideo(project, clip.storyboardId);
+      const plan = normalizeEditPlan(clip);
+      const clipName = getSafeVideoFileName(`project${project.id}_editor_clip${index + 1}`, 'mp4');
+      const clipPath = path.join(outputDir, clipName);
+      const clipHasAudio = await hasAudioStream(resolved.localPath);
+
+      await runFfmpeg(buildEditorClipArgs(resolved.localPath, clipPath, plan, targetSize, clipHasAudio));
+      generatedFiles.push(clipPath);
+    }
+
+    const outputName = getSafeVideoFileName(`project${project.id}_editor_export`, 'mp4');
+    const outputPath = path.join(outputDir, outputName);
+    const outputUrl = toPublicUploadUrl(`short-drama/${outputName}`);
+
+    await runFfmpeg(buildEditorConcatArgs(generatedFiles, outputPath));
+
+    const work = await insertExportedWork(req.session.user.id, project, outputUrl, payload, normalizedTimeline.length);
+    await updateProjectStatus(project.id, 'editor_exported');
+
+    res.json({
+      success: true,
+      message: '剪辑成片已导出并保存到我的作品',
+      data: {
+        videoUrl: outputUrl,
+        work,
+        storyboards: await getStoryboards(project.id),
+      },
+    });
+  } catch (error) {
+    console.error('Short drama editor export failed:', error);
+    res.status(error.statusCode || 500).json({
+      success: false,
+      message: error.message || '剪辑成片导出失败',
+    });
+  } finally {
+    for (const filePath of generatedFiles) {
+      fs.promises.unlink(filePath).catch(() => {});
+    }
   }
 });
 

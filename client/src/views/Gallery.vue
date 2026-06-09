@@ -116,7 +116,7 @@
 
       <div v-if="loadError && !isLoading" class="status-bar warning">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-        <span>加载失败，显示推荐内容</span>
+        <span>加载失败，请稍后重试</span>
       </div>
 
       <!-- 作品网格 -->
@@ -140,7 +140,22 @@
           >
             <!-- 媒体区 -->
             <div class="card-media">
-              <img :src="work.image || work.image_url" :alt="work.title" loading="lazy" />
+              <img
+                v-if="work.media_type !== 'video'"
+                :src="work.image || work.image_url"
+                :alt="work.title"
+                loading="lazy"
+              />
+              <video
+                v-else-if="work.video || work.video_url"
+                :src="work.video || work.video_url"
+                muted
+                playsinline
+                preload="metadata"
+                @mouseenter="$event.target.play()"
+                @mouseleave="$event.target.pause(); $event.target.currentTime = 0"
+              ></video>
+              <div v-else class="media-placeholder">VIDEO</div>
               <div class="card-overlay">
                 <div class="overlay-left">
                   <span class="overlay-type">{{ work.media_type === 'video' ? 'VIDEO' : 'IMAGE' }}</span>
@@ -211,7 +226,19 @@
       <div v-if="selectedWork" class="detail-body">
         <!-- 媒体 -->
         <div class="detail-media">
-          <img v-if="selectedWork.image" :src="selectedWork.image" :alt="selectedWork.title" />
+          <img
+            v-if="selectedWork.media_type !== 'video'"
+            :src="selectedWork.image || selectedWork.image_url"
+            :alt="selectedWork.title"
+          />
+          <video
+            v-else-if="selectedWork.video || selectedWork.video_url"
+            :src="selectedWork.video || selectedWork.video_url"
+            controls
+            playsinline
+            preload="metadata"
+          ></video>
+          <div v-else class="media-placeholder">VIDEO</div>
         </div>
 
         <!-- 信息 -->
@@ -260,7 +287,7 @@
           <div class="detail-actions">
             <button class="accent-btn" @click="downloadWork(selectedWork)">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              下载原图
+              {{ selectedWork.media_type === 'video' ? '下载视频' : '下载原图' }}
             </button>
             <button
               class="action-btn"
@@ -307,15 +334,19 @@ const sortOptions = [
   { label: '热门趋势', value: 'trending' },
 ]
 
-// 风格标签库
-const styleTags = ["赛博朋克", "数字艺术", "油画", "水墨画", "素描", "版画", "水彩", "自然", "机械", "梦幻", "复古", "像素", "手绘", "写实", "印象派"]
-const themes = ["城市", "森林", "海洋", "宇宙", "人物", "动物", "静物", "建筑", "风景", "幻想", "记忆", "梦境", "未来", "过去", "情感"]
-const adjectives = ["绚丽的", "神秘的", "宁静的", "动态的", "破碎的", "和谐的", "矛盾的", "深邃的", "明亮的", "幽暗的", "抽象的", "具体的"]
-const authors = ["AI创作者", "数字艺术家", "匿名创作者", "幻想家", "视觉诗人", "像素大师"]
-
 // 计算属性
 const isAuthenticated = computed(() => userStore.isLoggedIn)
 const isAdmin = computed(() => userStore.isAdmin)
+const styleTags = computed(() => {
+  const tagSet = new Set()
+  works.value.forEach((work) => {
+    ;(work.tags || []).forEach((tag) => {
+      const normalizedTag = String(tag || '').trim()
+      if (normalizedTag) tagSet.add(normalizedTag)
+    })
+  })
+  return Array.from(tagSet).sort((left, right) => left.localeCompare(right, 'zh-CN'))
+})
 
 // 统计汇总
 const totalViews = computed(() => works.value.reduce((sum, w) => sum + (w.views || 0), 0))
@@ -362,31 +393,6 @@ onMounted(async () => {
   }
 })
 
-// 数据获取
-const generateRandomWorks = (count) => {
-  const arr = []
-  for (let i = 1; i <= count; i++) {
-    const tags = [...styleTags].sort(() => 0.5 - Math.random()).slice(0, Math.floor(Math.random() * 3) + 2)
-    const theme = themes[Math.floor(Math.random() * themes.length)]
-    const adj = adjectives[Math.floor(Math.random() * adjectives.length)]
-    arr.push({
-      id: `random-${Date.now()}-${i}`,
-      title: `${adj}${theme}`,
-      author: isAuthenticated.value ? userStore.userName : authors[Math.floor(Math.random() * authors.length)],
-      image: `https://picsum.photos/id/${Math.floor(Math.random() * 1000)}/600/400`,
-      tags,
-      likes: Math.floor(Math.random() * 1000),
-      views: Math.floor(Math.random() * 5000),
-      downloads: Math.floor(Math.random() * 500),
-      description: ['充满想象力的数字艺术', '融合多种风格的AI创作'][Math.floor(Math.random() * 2)],
-      prompt: ['赛博朋克城市夜景，霓虹灯，未来感', '梦幻森林荧光植物，柔和光线'][Math.floor(Math.random() * 2)],
-      createdAt: new Date(Date.now() - Math.random() * 30 * 86400000),
-      liked: false,
-    })
-  }
-  return arr
-}
-
 const fetchWorks = async () => {
   isLoading.value = true
   try {
@@ -402,11 +408,13 @@ const fetchWorks = async () => {
           ...work,
           image: work.image || work.image_url,
           image_url: work.image_url || work.image,
+          video: work.video || work.video_url,
+          video_url: work.video_url || work.video,
           tags: parsed,
           author: work.author || '匿名创作者',
           liked: localStorage.getItem(`liked_${work.id}`) === 'true',
           createdAt: work.createdAt || work.created_at || new Date(),
-          media_type: work.media_type || (work.video_url ? 'video' : 'image'),
+          media_type: work.media_type || (work.video_url || work.video ? 'video' : 'image'),
         }
       })
       loadError.value = false
@@ -414,8 +422,8 @@ const fetchWorks = async () => {
   } catch (e) {
     console.error(e)
     loadError.value = true
-    works.value = generateRandomWorks(24)
-    ElMessage.warning('加载失败，显示随机作品')
+    works.value = []
+    ElMessage.warning('作品加载失败，请稍后重试')
   } finally {
     isLoading.value = false
   }
@@ -460,21 +468,43 @@ const toggleLike = (work) => {
 
 const downloadWork = async (work) => {
   if (!isAuthenticated.value) { ElMessage.warning('请先登录'); router.push('/login'); return }
-  const url = work.image || work.image_url
-  if (!url) { ElMessage.error('图片地址无效'); return }
   try {
-    const res = await fetch(url, { mode: 'cors' })
-    if (!res.ok) throw new Error('资源获取失败')
-    const blob = await res.blob()
-    const a = document.createElement('a')
-    a.href = window.URL.createObjectURL(blob)
-    a.download = `${work.title || 'AI作品'}_${Date.now()}.jpg`
-    a.click()
-    window.URL.revokeObjectURL(a.href)
-    ElNotification.success({ title: '下载成功', message: `「${work.title}」已开始下载` })
-    work.downloads = (work.downloads || 0) + 1
-    fetch(`/api/works/${work.id}/download`, { method: 'POST', credentials: 'include' }).catch(() => {})
-  } catch (e) { ElMessage.error('下载失败'); console.error(e) }
+    const response = await fetch(`/api/works/${work.id}/download`, {
+      method: 'POST',
+      credentials: 'include',
+    })
+
+    if (!response.ok) {
+      let message = '下载失败'
+      try {
+        const payload = await response.json()
+        message = payload.message || message
+      } catch (error) {
+        // ignore json parse issue
+      }
+      throw new Error(message)
+    }
+
+    const blob = await response.blob()
+    const objectUrl = window.URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = objectUrl
+
+    const contentDisposition = response.headers.get('content-disposition') || ''
+    const utf8Filename = contentDisposition.match(/filename\*=UTF-8''([^;]+)/i)
+    const asciiFilename = contentDisposition.match(/filename="([^"]+)"/i)
+    link.download = utf8Filename
+      ? decodeURIComponent(utf8Filename[1])
+      : (asciiFilename?.[1] || `${work.title || 'AI作品'}.${work.media_type === 'video' ? 'mp4' : 'jpg'}`)
+
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    window.URL.revokeObjectURL(objectUrl)
+
+    ElNotification.success({ title: '下载成功', message: `「${work.title || '作品'}」已开始下载` })
+    await fetchWorks()
+  } catch (e) { ElMessage.error(e.message || '下载失败'); console.error(e) }
 }
 
 const selectTag = (tag) => {
@@ -816,7 +846,9 @@ watch([searchQuery, selectedStyle, sortBy], () => { currentPage.value = 1 })
     box-shadow: 0 8px 28px rgba(0,0,0,0.2);
 
     .card-overlay { opacity: 1; }
-    .card-media img { transform: scale(1.04); }
+    .card-media img,
+    .card-media video,
+    .card-media .media-placeholder { transform: scale(1.04); }
   }
 }
 
@@ -825,13 +857,31 @@ watch([searchQuery, selectedStyle, sortBy], () => { currentPage.value = 1 })
   background: var(--bg-primary);
   overflow: hidden;
 
-  img {
+  img,
+  video,
+  .media-placeholder {
     display: block;
     width: 100%;
     aspect-ratio: 4 / 3;
     object-fit: cover;
     transition: transform 0.35s ease;
   }
+
+  video {
+    background: #000;
+  }
+}
+
+.media-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 180px;
+  background: var(--bg-card-hover);
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
 }
 
 .card-overlay {
@@ -944,7 +994,11 @@ watch([searchQuery, selectedStyle, sortBy], () => { currentPage.value = 1 })
 .detail-body { display: flex; flex-direction: column; gap: 18px; }
 .detail-media {
   border-radius: 12px; overflow: hidden; background: var(--bg-primary);
-  img { display: block; width: 100%; max-height: 380px; object-fit: contain; }
+  img,
+  video,
+  .media-placeholder { display: block; width: 100%; max-height: 380px; object-fit: contain; }
+  video { background: #000; }
+  .media-placeholder { min-height: 260px; display: flex; align-items: center; justify-content: center; }
 }
 
 .detail-info { display: flex; flex-direction: column; gap: 16px; }

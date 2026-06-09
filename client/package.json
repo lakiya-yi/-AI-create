@@ -11,8 +11,10 @@
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.2",
     "axios": "^1.11.0",
+    "dompurify": "^3.4.8",
     "echarts": "^6.0.0",
     "element-plus": "^2.11.1",
+    "markdown-it": "^14.2.0",
     "pinia": "^3.0.3",
     "session": "^0.1.0",
     "vue": "^3.5.18",

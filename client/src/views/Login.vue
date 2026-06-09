@@ -1,5 +1,8 @@
 <template>
     <div class="login-container">
+      <div class="login-watermark" aria-hidden="true">
+        <span v-for="index in 18" :key="index">本项目仅作为学习开发使用，不作任何商业用途。</span>
+      </div>
       <div class="left-panel">
         <div class="inspiration-text">
           <h2>激发创作灵感</h2>
@@ -64,11 +67,14 @@
   </template>
   <script setup>
   import { ref, reactive } from 'vue'
-  import { useRouter } from 'vue-router'
+  import { useRoute, useRouter } from 'vue-router'
   import { ElMessage } from 'element-plus'
+  import { useUserStore } from '../stores/user'
   
   // 路由实例
   const router = useRouter()
+  const route = useRoute()
+  const userStore = useUserStore()
   
   // 登录/注册状态切换（true：登录，false：注册）
   const isLogin = ref(true)
@@ -84,6 +90,11 @@
   const inputFocused = ref(false)
   const inputFocusedPwd = ref(false)
   const submitting = ref(false)
+
+  const redirectTarget = () => {
+    const redirect = Array.isArray(route.query.redirect) ? route.query.redirect[0] : route.query.redirect
+    return typeof redirect === 'string' && redirect.startsWith('/') ? redirect : '/gallery'
+  }
   
   // 统一处理登录/注册提交
   const handleSubmit = async () => {
@@ -127,8 +138,8 @@
       // 5. 统一处理响应
       if (data.success) {
         ElMessage.success(isLogin.value ? '登录成功' : '注册成功')
-        // 登录/注册成功后跳转（按原逻辑保留/gallery，可根据需求改为/home）
-        router.push('/gallery')
+        await userStore.checkAuth()
+        router.push(redirectTarget())
       } else {
         // 接口返回具体错误信息（如用户名已存在、密码错误等）
         ElMessage.error(data.message || (isLogin.value ? '登录失败' : '注册失败'))
@@ -147,6 +158,30 @@
   .login-container {
     display: flex;
     height: 100vh;
+    position: relative;
+    overflow: hidden;
+
+    .login-watermark {
+      position: absolute;
+      inset: -80px;
+      z-index: 3;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(280px, 1fr));
+      gap: 72px 56px;
+      align-content: center;
+      transform: rotate(-18deg);
+      pointer-events: none;
+      user-select: none;
+
+      span {
+        color: rgba(255, 255, 255, 0.16);
+        font-size: 22px;
+        font-weight: 700;
+        white-space: nowrap;
+        letter-spacing: 0;
+        text-shadow: 0 1px 8px rgba(0, 0, 0, 0.18);
+      }
+    }
     
     .left-panel {
       flex: 1;
@@ -156,10 +191,13 @@
       display: flex;
       align-items: center;
       justify-content: center;
+      position: relative;
       
       .inspiration-text {
         color: white;
         text-align: center;
+        position: relative;
+        z-index: 4;
         
         h2 {
           font-size: 2.5rem;
@@ -179,10 +217,13 @@
       align-items: center;
       justify-content: center;
       background-color: #1e1e1e;
+      position: relative;
       
       .login-form {
         width: 400px;
         padding: 30px;
+        position: relative;
+        z-index: 4;
         
         .form-title {
           text-align: center;
@@ -239,6 +280,19 @@
           &:hover {
             text-decoration: underline;
           }
+        }
+      }
+    }
+  }
+
+  @media (max-width: 820px) {
+    .login-container {
+      .login-watermark {
+        grid-template-columns: repeat(2, minmax(240px, 1fr));
+        gap: 56px 36px;
+
+        span {
+          font-size: 18px;
         }
       }
     }
