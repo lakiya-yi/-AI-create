@@ -24,6 +24,8 @@ const VIDEO_TASK_RETRIABLE_ERROR_CODES = new Set([
   'ENOTFOUND',
   'ETIMEDOUT',
 ]);
+const DEFAULT_CHARACTER_RULE = '如未明确指定人物设定，默认所有主要出镜人物为18-30岁的亚洲面孔。';
+const DISPLAY_LANGUAGE_RULE = '生成展示内容默认使用中文。';
 
 function queryAsync(sql, params = []) {
   return new Promise((resolve, reject) => {
@@ -94,6 +96,60 @@ function sanitizePromptText(value) {
   return String(value || '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function hasExplicitDemographicSetting(text = '') {
+  const value = String(text || '').toLowerCase();
+  if (!value) return false;
+
+  const patterns = [
+    /亚洲|东亚|中国|日韩|asian|east asian|chinese|japanese|korean/,
+    /\b1[89]\b|\b2\d\b|\b30\b|18-30|18 to 30|young adult|青年|年轻|成年/,
+    /白人|黑人|欧美|拉丁|中东|caucasian|white|black|latino|arab/,
+    /child|kid|teen|elderly|old|middle-aged|儿童|未成年|少年|中年|老年/,
+  ];
+
+  return patterns.some((pattern) => pattern.test(value));
+}
+
+function ensureDefaultCharacterRule(text = '') {
+  const value = sanitizePromptText(text);
+  if (!value) return DEFAULT_CHARACTER_RULE;
+  if (hasExplicitDemographicSetting(value)) return value;
+  return `${value}。${DEFAULT_CHARACTER_RULE}`;
+}
+
+function buildCreationCenterPrompt(prompt, mediaType = 'image') {
+  const normalizedPrompt = ensureDefaultCharacterRule(prompt);
+  const mediaRule =
+    mediaType === 'video'
+      ? '如果提示词涉及人物表演或镜头内容，请保持人物身份稳定、动作自然、镜头表达清晰。'
+      : '如果提示词涉及人物或场景，请保持人物身份稳定、构图清晰、画面自然。';
+
+  return sanitizePromptText(`${DISPLAY_LANGUAGE_RULE} ${normalizedPrompt} ${mediaRule}`);
+}
+
+function getDefaultNegativePrompt(mediaType = 'image') {
+  const base = [
+    'low quality',
+    'blurry',
+    'distorted face',
+    'deformed hands',
+    'extra limbs',
+    'artifact',
+    'text watermark',
+    'subtitle',
+    'non-asian face',
+    'child',
+    'elderly',
+    'middle-aged',
+  ];
+
+  if (mediaType === 'video') {
+    base.push('flicker', 'camera shake', 'identity drift');
+  }
+
+  return base.join(', ');
 }
 
 function truncateText(value, maxLength = 800) {
@@ -253,7 +309,7 @@ async function analyzeReferenceImage(imageUrl) {
 }
 
 function buildReferenceAwarePrompt(userPrompt, referenceSummary) {
-  const cleanPrompt = sanitizePromptText(userPrompt);
+  const cleanPrompt = buildCreationCenterPrompt(userPrompt, 'image');
   if (!referenceSummary) {
     return cleanPrompt;
   }
@@ -276,7 +332,7 @@ function buildReferenceAwarePrompt(userPrompt, referenceSummary) {
 }
 
 function buildReferenceAwareVideoPrompt(userPrompt, referenceSummary) {
-  const cleanPrompt = sanitizePromptText(userPrompt);
+  const cleanPrompt = buildCreationCenterPrompt(userPrompt, 'video');
   if (!referenceSummary) {
     return cleanPrompt;
   }
@@ -1175,9 +1231,10 @@ router.get('/make/:prompt', async (req, res) => {
       });
     }
 
+    const promptToUse = buildCreationCenterPrompt(prompt, 'image');
     const response = await openai.images.generate({
       model: aiConfig.models.image,
-      prompt,
+      prompt: promptToUse,
       size: '1024x1024',
     });
 
@@ -1190,6 +1247,7 @@ router.get('/make/:prompt', async (req, res) => {
       message: '图片生成成功',
       imageUrl: images[0] || '',
       images,
+      promptUsed: promptToUse,
     });
   } catch (error) {
     console.error('Text-to-image generation failed:', error);
@@ -1937,7 +1995,7 @@ router.post('/generate-video', async (req, res) => {
     const { safeDuration, numFrames, actualDuration } = normalizeVideoFrameCount(duration, frameRate);
     let resolvedImageUrl = '';
     let referenceSummary = null;
-    let promptToUse = prompt;
+    let promptToUse = buildCreationCenterPrompt(prompt, 'video');
     let usedReferenceFallback = false;
 
     if (imageUrl) {
@@ -1961,6 +2019,7 @@ router.post('/generate-video', async (req, res) => {
       height,
       frame_rate: frameRate,
       num_frames: numFrames,
+      negative_prompt: getDefaultNegativePrompt('video'),
     };
 
     if (resolvedImageUrl) {
@@ -1983,6 +2042,7 @@ router.post('/generate-video', async (req, res) => {
       providerProgress: task.providerProgress,
       done: task.done,
       errorMessage: task.errorMessage,
+      promptUsed: promptToUse,
       duration: actualDuration,
       numFrames,
       frameRate,

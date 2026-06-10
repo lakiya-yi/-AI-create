@@ -28,6 +28,8 @@ const STAGES = {
 
 const REQUIRED_VIDEO_STAGES = Object.values(STAGES);
 const EDITABLE_STAGES = new Set(Object.values(STAGES));
+const DEFAULT_CHARACTER_RULE = '如未明确指定人物设定，默认所有主要出镜人物为 18-30 岁亚洲面孔。';
+const DISPLAY_LANGUAGE_RULE = '所有用于展示、编辑、审核的生成内容默认使用中文表达。';
 
 const STORY_PACKS = [
   {
@@ -269,6 +271,27 @@ function normalizeVideoFrameCount(durationSeconds, frameRate = 16) {
   };
 }
 
+function hasExplicitDemographicSetting(text = '') {
+  const value = String(text || '').toLowerCase();
+  if (!value) return false;
+
+  const patterns = [
+    /亚洲|东亚|中国|日韩|asian|east asian|chinese|japanese|korean/,
+    /\b1[89]\b|\b2\d\b|\b30\b|18-30|18 to 30|young adult|青年|年轻|成年/,
+    /白人|黑人|欧美|拉丁|中东|caucasian|white|black|latino|arab/,
+    /child|kid|teen|elderly|old|middle-aged|儿童|未成年|少年|中年|老年/,
+  ];
+
+  return patterns.some((pattern) => pattern.test(value));
+}
+
+function ensureDefaultCharacterRule(text = '') {
+  const value = String(text || '').trim();
+  if (!value) return DEFAULT_CHARACTER_RULE;
+  if (hasExplicitDemographicSetting(value)) return value;
+  return `${value}。${DEFAULT_CHARACTER_RULE}`;
+}
+
 function extractVideoStatusPayload(data) {
   const findFirstUrl = (value) => {
     if (!value) return null;
@@ -295,6 +318,7 @@ function extractVideoStatusPayload(data) {
   };
 
   const taskId = data?.id || data?.task_id || data?.data?.id || data?.data?.task_id || null;
+  const videoId = data?.video_id || data?.data?.video_id || null;
   const status = data?.status || data?.data?.status || 'submitted';
   const videoUrl =
     data?.url ||
@@ -316,6 +340,7 @@ function extractVideoStatusPayload(data) {
 
   return {
     taskId,
+    videoId,
     status,
     videoUrl,
     progress: Number(data?.progress ?? data?.data?.progress ?? 0) || 0,
@@ -350,7 +375,51 @@ function isLocalUploadUrl(value = '') {
 }
 
 function isVideoTaskId(value = '') {
-  return /^task[_-]/i.test(String(value || '').trim());
+  return /^(task|video)[_-]/i.test(String(value || '').trim());
+}
+
+function buildShortDramaVideoPayload(project, shot) {
+  const { width, height } = parseVideoSizeByRatio(project.video_ratio);
+  const frameRate = 24;
+  const shotDuration = Math.min(Number(project.episode_duration || 60), 6);
+  const { numFrames } = normalizeVideoFrameCount(shotDuration, frameRate);
+  const prompt = ensureDefaultCharacterRule(String(shot.video_prompt || shot.action || '').trim());
+  const imageUrl = String(shot.image_url || '').trim();
+  const negativePrompt = cleanText(
+    [
+      'low quality',
+      'blurry',
+      'distorted face',
+      'deformed hands',
+      'flicker',
+      'artifact',
+      'extra limbs',
+      'text watermark',
+      'subtitle',
+      'non-asian face',
+      'child',
+      'elderly',
+      'middle-aged',
+    ].join(', '),
+    600
+  );
+
+  const payload = {
+    model: aiConfig.models.video,
+    prompt,
+    width,
+    height,
+    frame_rate: frameRate,
+    num_frames: numFrames,
+    negative_prompt: negativePrompt,
+  };
+
+  if (imageUrl && isHttpUrl(imageUrl)) {
+    payload.image = imageUrl;
+    payload.mode = 'ti2vid';
+  }
+
+  return payload;
 }
 
 function toPublicUploadUrl(fileName) {
@@ -427,8 +496,8 @@ async function createVideoTask(payload) {
       });
 
       const task = extractVideoStatusPayload(response.data);
-      if (!task.taskId && !task.videoUrl) {
-        throw new Error('视频服务未返回任务 ID 或视频地址');
+      if (!task.taskId && !task.videoId && !task.videoUrl) {
+        throw new Error('视频服务未返回任务 ID、视频 ID 或视频地址');
       }
 
       return task;
@@ -445,10 +514,26 @@ async function createVideoTask(payload) {
 }
 
 async function getVideoTask(taskId) {
-  const response = await axios.get(`${aiConfig.baseURL}/videos/${taskId}`, {
-    headers: {
-      Authorization: `Bearer ${aiConfig.apiKey}`,
-    },
+  const identifier = String(taskId || '').trim();
+  const headers = {
+    Authorization: `Bearer ${aiConfig.apiKey}`,
+  };
+
+  if (/^video[_-]/i.test(identifier)) {
+    const baseOrigin = String(aiConfig.baseURL || '').replace(/\/v1\/?$/i, '');
+    const response = await axios.get(`${baseOrigin}/agnesapi`, {
+      headers,
+      params: {
+        video_id: identifier,
+        model_name: aiConfig.models.video,
+      },
+      timeout: 60000,
+    });
+    return extractVideoStatusPayload(response.data);
+  }
+
+  const response = await axios.get(`${aiConfig.baseURL}/videos/${identifier}`, {
+    headers,
     timeout: 60000,
   });
   return extractVideoStatusPayload(response.data);
@@ -925,6 +1010,8 @@ function buildProjectContext(project, chapters, outputs = {}) {
     `视频画幅：${project.video_ratio}`,
     `识别题材：${storyPack.label}`,
     `题材摘要：${storyPack.summary}`,
+    `展示语言规则：${DISPLAY_LANGUAGE_RULE}`,
+    `人物默认规则：${DEFAULT_CHARACTER_RULE}`,
     `视觉风格：${project.style || '未指定'}`,
     `项目简介：${project.synopsis || '未填写'}`,
     outputs[STAGES.events]?.content ? `事件提炼：\n${outputs[STAGES.events].content}` : '',
@@ -944,7 +1031,8 @@ function getStagePrompt(stage, project, chapters = []) {
   const common = [
     'You are a senior AI short drama writer and production planner.',
     'Output should be directly usable for the next stage.',
-    'Prefer Chinese for analysis unless a field explicitly needs English.',
+    'All display-ready content must be written in Chinese unless a field explicitly requires another language.',
+    'If a character demographic is not explicitly specified, default to 18-30-year-old Asian faces for all major on-screen characters.',
     getStoryPackGuidance(stage, storyPack),
   ]
     .filter(Boolean)
@@ -979,7 +1067,7 @@ function getStagePrompt(stage, project, chapters = []) {
     [STAGES.videoPrompts]: {
       system: `${common}\nConvert storyboards into video prompts.`,
       user:
-        '请按每个镜头输出视频提示词 JSON 数组，字段：episode_no, shot_no, action_cn, video_prompt_en, camera_motion, duration_seconds, negative_prompt。',
+        '请按每个镜头输出视频提示词 JSON 数组，字段：episode_no, shot_no, action_cn, video_prompt, camera_motion, duration_seconds, negative_prompt。除字段名外，所有字段内容都使用中文；如未明确指定人物设定，默认所有主要人物为 18-30 岁亚洲面孔。',
     },
   };
 
@@ -1005,9 +1093,11 @@ async function runAssetStage(project, chapters, outputs) {
     [
       'You are an asset extraction assistant for short drama production.',
       'Return JSON array only.',
+      DISPLAY_LANGUAGE_RULE,
+      'If a character demographic is not explicitly specified, default to 18-30-year-old Asian faces for all major on-screen characters.',
       `Current genre: ${storyPack.label}. ${storyPack.assetGuidance}`,
     ].join('\n'),
-    `${context}\n\n请提取角色、场景、道具资产，返回 JSON 数组。每项字段：name,type,description,prompt。type 只能是 role、scene、tool。description 用中文，prompt 用英文。`,
+    `${context}\n\n请提取角色、场景、道具资产，返回 JSON 数组。每项字段：name,type,description,prompt。type 只能是 role、scene、tool。所有字段内容都使用中文；角色类资产如未明确指定人物设定，默认写成 18-30 岁亚洲面孔。`,
     0.3
   );
 
@@ -1054,9 +1144,11 @@ async function runStoryboardStage(project, chapters, outputs) {
     [
       'You are a storyboard director for AI short drama production.',
       'Return JSON array only.',
+      DISPLAY_LANGUAGE_RULE,
+      'If a character demographic is not explicitly specified, default to 18-30-year-old Asian faces for all major on-screen characters.',
       `Current genre: ${storyPack.label}. ${storyPack.storyboardGuidance}`,
     ].join('\n'),
-    `${context}\n\n可用资产：${JSON.stringify(assets)}\n\n请输出分镜 JSON 数组。每项字段：episode_no,shot_no,scene,action,dialogue,camera,image_prompt,video_prompt。image_prompt 和 video_prompt 用英文。每集控制在 5-10 个镜头。`,
+    `${context}\n\n可用资产：${JSON.stringify(assets)}\n\n请输出分镜 JSON 数组。每项字段：episode_no,shot_no,scene,action,dialogue,camera,image_prompt,video_prompt。所有字段内容都使用中文；如未明确指定人物设定，默认所有主要人物为 18-30 岁亚洲面孔。每集控制在 5-10 个镜头。`,
     0.4
   );
 
@@ -1069,8 +1161,8 @@ async function runStoryboardStage(project, chapters, outputs) {
       action: String(item.action || '').trim(),
       dialogue: String(item.dialogue || '').trim(),
       camera: String(item.camera || '').trim(),
-      image_prompt: String(item.image_prompt || '').trim(),
-      video_prompt: String(item.video_prompt || item.video_prompt_en || '').trim(),
+      image_prompt: ensureDefaultCharacterRule(String(item.image_prompt || '').trim()),
+      video_prompt: ensureDefaultCharacterRule(String(item.video_prompt || item.video_prompt_en || '').trim()),
     }))
     .slice(0, 120);
 
@@ -1624,9 +1716,6 @@ router.post('/projects/:projectId/generate-videos', async (req, res) => {
       return res.status(400).json({ success: false, message: '未找到可生成的视频分镜' });
     }
 
-    const { width, height } = parseVideoSizeByRatio(project.video_ratio);
-    const frameRate = 16;
-    const { safeDuration, numFrames } = normalizeVideoFrameCount(Math.min(Number(project.episode_duration || 60), 6), frameRate);
     const results = [];
 
     await updateProjectStatus(project.id, 'generating_videos');
@@ -1645,17 +1734,8 @@ router.post('/projects/:projectId/generate-videos', async (req, res) => {
       }
 
       try {
-        const task = await createVideoTask({
-          model: aiConfig.models.video,
-          prompt,
-          width,
-          height,
-          seconds: String(safeDuration),
-          frame_rate: frameRate,
-          num_frames: numFrames,
-        });
-
-        const storedVideoValue = task.videoUrl || task.taskId || '';
+        const task = await createVideoTask(buildShortDramaVideoPayload(project, shot));
+        const storedVideoValue = task.videoUrl || task.videoId || task.taskId || '';
         await queryAsync(
           `
             UPDATE short_drama_storyboards
@@ -1670,6 +1750,7 @@ router.post('/projects/:projectId/generate-videos', async (req, res) => {
           episode_no: shot.episode_no,
           shot_no: shot.shot_no,
           success: true,
+          videoId: task.videoId,
           taskId: task.taskId,
           status: task.status,
           videoUrl: task.videoUrl,
@@ -1897,21 +1978,8 @@ router.post('/projects/:projectId/storyboards/:storyboardId/regenerate-video', a
       return res.status(400).json({ success: false, message: '该镜头缺少视频提示词，无法重新生成' });
     }
 
-    const { width, height } = parseVideoSizeByRatio(project.video_ratio);
-    const frameRate = 16;
-    const { safeDuration, numFrames } = normalizeVideoFrameCount(Math.min(Number(project.episode_duration || 60), 6), frameRate);
-
-    const task = await createVideoTask({
-      model: aiConfig.models.video,
-      prompt,
-      width,
-      height,
-      seconds: String(safeDuration),
-      frame_rate: frameRate,
-      num_frames: numFrames,
-    });
-
-    const storedVideoValue = task.videoUrl || task.taskId || '';
+    const task = await createVideoTask(buildShortDramaVideoPayload(project, shot));
+    const storedVideoValue = task.videoUrl || task.videoId || task.taskId || '';
     await queryAsync(
       `
         UPDATE short_drama_storyboards
@@ -1925,6 +1993,7 @@ router.post('/projects/:projectId/storyboards/:storyboardId/regenerate-video', a
       success: true,
       message: task.videoUrl ? '视频已重新生成' : '视频任务已重新提交',
       data: {
+        videoId: task.videoId,
         taskId: task.taskId,
         status: task.status,
         videoUrl: task.videoUrl,

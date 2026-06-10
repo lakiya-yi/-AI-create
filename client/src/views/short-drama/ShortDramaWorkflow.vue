@@ -823,7 +823,7 @@ function isPlayableVideo(url) {
 }
 
 function isTaskVideo(url) {
-  return /^task[_-]/i.test(String(url || ''))
+  return /^(task|video)[_-]/i.test(String(url || ''))
 }
 
 function videoStateType(url) {
