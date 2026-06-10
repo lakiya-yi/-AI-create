@@ -1,4 +1,4 @@
-require('dotenv').config();
+require('./env-loader').loadEnv();
 
 const path = require('path');
 const { DatabaseSync } = require('node:sqlite');

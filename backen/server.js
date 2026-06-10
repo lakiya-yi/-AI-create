@@ -1,4 +1,4 @@
-require('dotenv').config();
+require('./env-loader').loadEnv();
 
 const express = require('express');
 const fs = require('fs');

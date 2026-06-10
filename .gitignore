@@ -1,7 +1,4 @@
 backen/dist/
-backen/data/*.db
-backen/uploads/
-backen/.env
 backen/mobile/node_modules/
 backen/mobile/platforms/
 backen/mobile/plugins/

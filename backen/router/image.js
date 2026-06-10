@@ -14,6 +14,17 @@ const openai = new OpenAI({
   baseURL: aiConfig.baseURL,
 });
 
+const VIDEO_TASK_RETRIABLE_STATUS_CODES = new Set([408, 409, 425, 429, 500, 502, 503, 504]);
+const VIDEO_TASK_RETRIABLE_ERROR_CODES = new Set([
+  'ECONNABORTED',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'ETIMEDOUT',
+]);
+
 function queryAsync(sql, params = []) {
   return new Promise((resolve, reject) => {
     conn.query(sql, params, (err, data) => {
@@ -40,8 +51,29 @@ function extractImageUrls(response) {
   return response.data.map((item) => item?.url).filter(Boolean);
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isTransientVideoProviderError(error) {
+  const status = error?.response?.status;
+  const errorCode = String(error?.code || '').toUpperCase();
+  const causeCode = String(error?.cause?.code || '').toUpperCase();
+
+  if (VIDEO_TASK_RETRIABLE_STATUS_CODES.has(status)) {
+    return true;
+  }
+
+  if (VIDEO_TASK_RETRIABLE_ERROR_CODES.has(errorCode) || VIDEO_TASK_RETRIABLE_ERROR_CODES.has(causeCode)) {
+    return true;
+  }
+
+  const message = String(error?.message || '').toLowerCase();
+  return message.includes('timeout') || message.includes('socket hang up');
+}
+
 function getAiErrorMessage(error) {
-  if (error?.code === 'ECONNABORTED') {
+  if (isTransientVideoProviderError(error)) {
     return '视频服务响应较慢，请稍后重试';
   }
 
@@ -266,25 +298,27 @@ function buildReferenceAwareVideoPrompt(userPrompt, referenceSummary) {
   return truncateText(segments.join('；'), 1800);
 }
 
-function parseVideoSize(size = '1280x720') {
+function parseVideoSize(size = '1152x768') {
   const [widthText, heightText] = String(size).split('x');
   const width = Number(widthText);
   const height = Number(heightText);
 
   return {
-    width: Number.isFinite(width) && width > 0 ? width : 1280,
-    height: Number.isFinite(height) && height > 0 ? height : 720,
+    width: Number.isFinite(width) && width > 0 ? width : 1152,
+    height: Number.isFinite(height) && height > 0 ? height : 768,
   };
 }
 
-function normalizeVideoFrameCount(durationSeconds, frameRate = 16) {
-  const safeDuration = Math.min(Math.max(Number(durationSeconds) || 5, 3), 10);
-  const targetFrames = Math.max(Math.ceil(safeDuration * frameRate), 49);
+function normalizeVideoFrameCount(durationSeconds, frameRate = 24) {
+  const safeDuration = Math.min(Math.max(Number(durationSeconds) || 5, 3), 18);
+  const targetFrames = Math.ceil(safeDuration * frameRate);
   const normalizedFrames = Math.ceil((targetFrames - 1) / 8) * 8 + 1;
+  const boundedFrames = Math.min(Math.max(normalizedFrames, 81), 441);
 
   return {
     safeDuration,
-    numFrames: Math.max(normalizedFrames, 49),
+    numFrames: boundedFrames,
+    actualDuration: Number((boundedFrames / frameRate).toFixed(2)),
   };
 }
 
@@ -306,6 +340,16 @@ function canProviderReachUrl(value = '') {
 
   const url = String(value);
   return !/localhost|127\.0\.0\.1|0\.0\.0\.0/i.test(url);
+}
+
+function getPreferredVideoQueryUrl(videoId) {
+  const gatewayBase = String(aiConfig.baseURL || '').replace(/\/v1\/?$/i, '');
+  const query = new URLSearchParams({
+    video_id: String(videoId || '').trim(),
+    model_name: aiConfig.models.video,
+  });
+
+  return `${gatewayBase}/agnesapi?${query.toString()}`;
 }
 
 async function persistDataUrlMedia(dataUrl, extensionHint = 'png') {
@@ -349,39 +393,337 @@ async function resolveVideoReferenceImage(imageUrl) {
   return imageUrl;
 }
 
+function readPathValue(source, pathSegments = []) {
+  let current = source;
+
+  for (const segment of pathSegments) {
+    if (current == null) return undefined;
+
+    if (Array.isArray(current)) {
+      if (typeof segment === 'number') {
+        current = current[segment];
+        continue;
+      }
+
+      const firstMatch = current.find((item) => item != null && Object.prototype.hasOwnProperty.call(item, segment));
+      current = firstMatch ? firstMatch[segment] : undefined;
+      continue;
+    }
+
+    if (typeof current !== 'object') return undefined;
+    current = current[segment];
+  }
+
+  return current;
+}
+
+function pickFirstPathValue(source, candidatePaths = []) {
+  for (const candidatePath of candidatePaths) {
+    const value = readPathValue(source, candidatePath);
+    if (value !== undefined && value !== null && value !== '') {
+      return value;
+    }
+  }
+
+  return undefined;
+}
+
+function findNestedValue(source, matcher, path = [], seen = new WeakSet()) {
+  if (source == null) return undefined;
+
+  if (typeof source !== 'object') {
+    return matcher(source, path) ? source : undefined;
+  }
+
+  if (seen.has(source)) return undefined;
+  seen.add(source);
+
+  if (Array.isArray(source)) {
+    for (let index = 0; index < source.length; index += 1) {
+      const result = findNestedValue(source[index], matcher, [...path, index], seen);
+      if (result !== undefined) return result;
+    }
+    return undefined;
+  }
+
+  for (const [key, value] of Object.entries(source)) {
+    const nextPath = [...path, key];
+    if (matcher(value, nextPath)) {
+      return value;
+    }
+
+    const nestedResult = findNestedValue(value, matcher, nextPath, seen);
+    if (nestedResult !== undefined) {
+      return nestedResult;
+    }
+  }
+
+  return undefined;
+}
+
+function looksLikePublicMediaUrl(value) {
+  const text = String(value || '').trim();
+  if (!text) return false;
+
+  return (
+    /^(https?:)?\/\//i.test(text) ||
+    /^data:/i.test(text) ||
+    text.startsWith('/uploads/') ||
+    text.startsWith('uploads/')
+  );
+}
+
+function normalizeMediaUrl(value) {
+  const text = String(value || '').trim();
+  if (!text) return '';
+  if (text.startsWith('//')) return `https:${text}`;
+  if (text.startsWith('uploads/')) return `/${text}`;
+  return text;
+}
+
+function normalizeVideoProgressValue(value) {
+  if (value == null || value === '') return null;
+
+  if (typeof value === 'object') {
+    const percentValue = value.percent ?? value.percentage ?? value.progress ?? value.process;
+    const current = Number(
+      value.current ??
+      value.completed ??
+      value.finished ??
+      value.done ??
+      value.step ??
+      value.processed ??
+      value.completed_steps
+    );
+    const total = Number(value.total ?? value.max ?? value.steps ?? value.total_steps);
+
+    if (Number.isFinite(current) && Number.isFinite(total) && total > 0) {
+      return Math.max(0, Math.min(100, Math.round((current / total) * 100)));
+    }
+
+    return normalizeVideoProgressValue(percentValue);
+  }
+
+  const rawText = String(value).trim();
+  if (!rawText) return null;
+
+  const hasPercentSign = rawText.includes('%');
+  const numericValue = Number.parseFloat(rawText.replace('%', ''));
+  if (!Number.isFinite(numericValue)) return null;
+
+  let normalizedValue = numericValue;
+  if (!hasPercentSign && numericValue >= 0 && numericValue <= 1) {
+    normalizedValue = numericValue * 100;
+  }
+
+  return Math.max(0, Math.min(100, Math.round(normalizedValue)));
+}
+
+function normalizeVideoStatus(rawStatus, hasVideoUrl = false) {
+  const text = String(rawStatus || '').trim();
+  const status = text.toLowerCase();
+
+  if (!status) {
+    return hasVideoUrl ? 'succeeded' : 'submitted';
+  }
+
+  if (/(fail|error|cancel|reject|expire|timeout|invalid)/.test(status)) {
+    return 'failed';
+  }
+
+  if (hasVideoUrl || /(success|succeed|complete|completed|done|finish|finished|ready)/.test(status)) {
+    return 'succeeded';
+  }
+
+  if (/(queue|queued|pending|waiting|created)/.test(status)) {
+    return 'queued';
+  }
+
+  if (/(process|processing|running|executing|generating|rendering|encoding|transcoding|progress)/.test(status)) {
+    return 'processing';
+  }
+
+  if (/(submit|submitted|accept|accepted)/.test(status)) {
+    return 'submitted';
+  }
+
+  return status;
+}
+
 function extractVideoStatusPayload(data) {
-  const taskId = data?.id || data?.task_id || data?.data?.id || data?.data?.task_id || null;
-  const status = data?.status || data?.data?.status || 'submitted';
-  const videoUrl =
-    data?.url ||
-    data?.video_url ||
-    data?.videoUrl ||
-    data?.remixed_from_video_id ||
-    data?.file_url ||
-    data?.download_url ||
-    data?.output?.url ||
-    data?.output?.video_url ||
-    data?.output?.videoUrl ||
-    data?.output?.file_url ||
-    data?.output?.download_url ||
-    data?.data?.url ||
-    data?.data?.video_url ||
-    data?.data?.videoUrl ||
-    data?.data?.remixed_from_video_id ||
-    data?.data?.file_url ||
-    data?.data?.download_url ||
-    data?.data?.output?.url ||
-    data?.data?.output?.video_url ||
-    data?.data?.output?.videoUrl ||
-    data?.data?.output?.file_url ||
-    data?.data?.output?.download_url ||
-    null;
+  const taskId = pickFirstPathValue(data, [
+    ['id'],
+    ['task_id'],
+    ['request_id'],
+    ['job_id'],
+    ['data', 'id'],
+    ['data', 'task_id'],
+    ['data', 'request_id'],
+    ['data', 'job_id'],
+    ['output', 'id'],
+    ['output', 'task_id'],
+    ['result', 'id'],
+    ['result', 'task_id'],
+  ]) || findNestedValue(data, (value, path) => {
+    const key = String(path[path.length - 1] || '').toLowerCase();
+    return ['task_id', 'request_id', 'job_id', 'id'].includes(key) && typeof value === 'string' && value.trim();
+  });
+
+  const videoId = pickFirstPathValue(data, [
+    ['video_id'],
+    ['data', 'video_id'],
+    ['output', 'video_id'],
+    ['result', 'video_id'],
+  ]) || findNestedValue(data, (value, path) => {
+    const key = String(path[path.length - 1] || '').toLowerCase();
+    return key === 'video_id' && typeof value === 'string' && value.trim();
+  });
+
+  const providerStatus = pickFirstPathValue(data, [
+    ['status'],
+    ['state'],
+    ['phase'],
+    ['task_status'],
+    ['data', 'status'],
+    ['data', 'state'],
+    ['data', 'phase'],
+    ['data', 'task_status'],
+    ['output', 'status'],
+    ['result', 'status'],
+  ]) || findNestedValue(data, (value, path) => {
+    const key = String(path[path.length - 1] || '').toLowerCase();
+    return ['status', 'state', 'phase', 'task_status'].includes(key) && typeof value === 'string' && value.trim();
+  });
+
+  const providerProgress = normalizeVideoProgressValue(
+    pickFirstPathValue(data, [
+      ['progress'],
+      ['percentage'],
+      ['percent'],
+      ['process'],
+      ['data', 'progress'],
+      ['data', 'percentage'],
+      ['data', 'percent'],
+      ['output', 'progress'],
+      ['result', 'progress'],
+      ['meta', 'progress'],
+    ]) || findNestedValue(data, (value, path) => {
+      const key = String(path[path.length - 1] || '').toLowerCase();
+      return ['progress', 'percentage', 'percent', 'process'].includes(key);
+    })
+  );
+
+  let videoUrl = pickFirstPathValue(data, [
+    ['remixed_from_video_id'],
+    ['video_url'],
+    ['videoUrl'],
+    ['file_url'],
+    ['download_url'],
+    ['media_url'],
+    ['play_url'],
+    ['playUrl'],
+    ['source_url'],
+    ['sourceUrl'],
+    ['stream_url'],
+    ['streamUrl'],
+    ['output', 'video_url'],
+    ['output', 'videoUrl'],
+    ['output', 'file_url'],
+    ['output', 'download_url'],
+    ['output', 'url'],
+    ['outputs', 0, 'video_url'],
+    ['outputs', 0, 'videoUrl'],
+    ['outputs', 0, 'file_url'],
+    ['outputs', 0, 'download_url'],
+    ['outputs', 0, 'url'],
+    ['result', 'video_url'],
+    ['result', 'videoUrl'],
+    ['result', 'file_url'],
+    ['result', 'download_url'],
+    ['result', 'url'],
+    ['results', 0, 'video_url'],
+    ['results', 0, 'videoUrl'],
+    ['results', 0, 'file_url'],
+    ['results', 0, 'download_url'],
+    ['results', 0, 'url'],
+    ['data', 'video_url'],
+    ['data', 'videoUrl'],
+    ['data', 'file_url'],
+    ['data', 'download_url'],
+    ['data', 'media_url'],
+    ['data', 'remixed_from_video_id'],
+    ['output', 'remixed_from_video_id'],
+    ['result', 'remixed_from_video_id'],
+    ['data', 'output', 'video_url'],
+    ['data', 'output', 'videoUrl'],
+    ['data', 'output', 'file_url'],
+    ['data', 'output', 'download_url'],
+    ['data', 'output', 'url'],
+    ['data', 'outputs', 0, 'url'],
+    ['data', 'results', 0, 'url'],
+  ]);
+
+  if (!looksLikePublicMediaUrl(videoUrl)) {
+    videoUrl = findNestedValue(data, (value, path) => {
+      const key = String(path[path.length - 1] || '').toLowerCase();
+      const pathParts = path.map((part) => String(part).toLowerCase());
+      const parentContext = pathParts.slice(0, -1);
+
+      if (!looksLikePublicMediaUrl(value)) return false;
+
+      if (
+        [
+          'video_url',
+          'videourl',
+          'file_url',
+          'download_url',
+          'media_url',
+          'play_url',
+          'playurl',
+          'source_url',
+          'sourceurl',
+          'stream_url',
+          'streamurl',
+        ].includes(key)
+      ) {
+        return true;
+      }
+
+      return key === 'url' && parentContext.some((segment) => (
+        ['video', 'videos', 'output', 'outputs', 'result', 'results', 'file', 'files', 'media', 'artifact', 'artifacts'].includes(segment)
+      ));
+    });
+  }
+
+  const normalizedVideoUrl = normalizeMediaUrl(videoUrl);
+  const normalizedStatus = normalizeVideoStatus(providerStatus, Boolean(normalizedVideoUrl));
+  const progress = normalizedStatus === 'succeeded'
+    ? 100
+    : providerProgress;
+
+  const errorMessage = pickFirstPathValue(data, [
+    ['error', 'message'],
+    ['error_message'],
+    ['detail'],
+    ['data', 'error', 'message'],
+    ['data', 'error_message'],
+    ['output', 'error_message'],
+    ['result', 'error_message'],
+  ]) || findNestedValue(data, (value, path) => {
+    const key = String(path[path.length - 1] || '').toLowerCase();
+    return ['error_message', 'errmsg', 'err_msg'].includes(key) && typeof value === 'string' && value.trim();
+  });
 
   return {
-    taskId,
-    status,
-    videoUrl,
-    progress: Number(data?.progress ?? data?.data?.progress ?? 0) || 0,
+    taskId: taskId ? String(taskId).trim() : null,
+    videoId: videoId ? String(videoId).trim() : null,
+    status: normalizedStatus,
+    providerStatus: providerStatus ? String(providerStatus).trim() : normalizedStatus,
+    videoUrl: normalizedVideoUrl || null,
+    progress,
+    providerProgress,
+    done: normalizedStatus === 'succeeded' && Boolean(normalizedVideoUrl),
+    errorMessage: errorMessage ? String(errorMessage).trim() : '',
     raw: data,
   };
 }
@@ -426,7 +768,6 @@ async function persistRemoteMedia(mediaUrl, extensionHint) {
 }
 
 async function createVideoTask(payload) {
-  const retriableStatusCodes = new Set([429, 500, 502, 503, 504]);
   let lastError = null;
 
   for (let attempt = 1; attempt <= 3; attempt += 1) {
@@ -442,8 +783,7 @@ async function createVideoTask(payload) {
       return extractVideoStatusPayload(response.data);
     } catch (error) {
       lastError = error;
-      const status = error?.response?.status;
-      const isRetriable = error?.code === 'ECONNABORTED' || retriableStatusCodes.has(status);
+      const isRetriable = isTransientVideoProviderError(error);
 
       if (!isRetriable || attempt === 3) {
         throw error;
@@ -451,22 +791,70 @@ async function createVideoTask(payload) {
 
       const backoffMs = attempt * 2000;
       console.warn(`Video task create attempt ${attempt} failed, retrying in ${backoffMs}ms`, error?.response?.data || error.message);
-      await new Promise((resolve) => setTimeout(resolve, backoffMs));
+      await sleep(backoffMs);
     }
   }
 
   throw lastError;
 }
 
-async function getVideoTask(taskId) {
-  const response = await axios.get(`${aiConfig.baseURL}/videos/${taskId}`, {
-    headers: {
-      Authorization: `Bearer ${aiConfig.apiKey}`,
-    },
-    timeout: 60000,
-  });
+async function getVideoTask(taskId, videoId = '') {
+  let lastError = null;
+  const trimmedVideoId = String(videoId || '').trim();
+  const requestUrl = trimmedVideoId
+    ? getPreferredVideoQueryUrl(trimmedVideoId)
+    : `${aiConfig.baseURL}/videos/${taskId}`;
 
-  return extractVideoStatusPayload(response.data);
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      const response = await axios.get(requestUrl, {
+        headers: {
+          Authorization: `Bearer ${aiConfig.apiKey}`,
+        },
+        timeout: 60000,
+      });
+
+      return extractVideoStatusPayload(response.data);
+    } catch (error) {
+      lastError = error;
+      const isRetriable = isTransientVideoProviderError(error);
+
+      if (!isRetriable) {
+        throw error;
+      }
+
+      if (attempt === 3) {
+        console.warn(
+          `Video task query attempt ${attempt} timed out for ${taskId}, keeping client polling`,
+          error?.response?.data || error?.message || error
+        );
+
+        return {
+          taskId,
+          videoId: trimmedVideoId || null,
+          status: 'processing',
+          providerStatus: 'supplier_query_retrying',
+          videoUrl: null,
+          progress: null,
+          providerProgress: null,
+          done: false,
+          errorMessage: getAiErrorMessage(error),
+          transientError: true,
+          retryAttempt: attempt,
+          raw: error?.response?.data || null,
+        };
+      }
+
+      const backoffMs = attempt * 1500;
+      console.warn(
+        `Video task query attempt ${attempt} failed for ${trimmedVideoId || taskId}, retrying in ${backoffMs}ms`,
+        error?.response?.data || error?.message || error
+      );
+      await sleep(backoffMs);
+    }
+  }
+
+  throw lastError;
 }
 
 async function updateKeywordStats(prompt) {
@@ -1532,7 +1920,7 @@ router.post('/generate-video', async (req, res) => {
   try {
     const {
       prompt,
-      size = '1280x720',
+      size = '1152x768',
       duration = 5,
       imageUrl = '',
     } = req.body || {};
@@ -1545,8 +1933,8 @@ router.post('/generate-video', async (req, res) => {
     }
 
     const { width, height } = parseVideoSize(size);
-    const frameRate = 16;
-    const { safeDuration, numFrames } = normalizeVideoFrameCount(duration, frameRate);
+    const frameRate = 24;
+    const { safeDuration, numFrames, actualDuration } = normalizeVideoFrameCount(duration, frameRate);
     let resolvedImageUrl = '';
     let referenceSummary = null;
     let promptToUse = prompt;
@@ -1571,16 +1959,13 @@ router.post('/generate-video', async (req, res) => {
       prompt: promptToUse,
       width,
       height,
-      seconds: String(safeDuration),
       frame_rate: frameRate,
       num_frames: numFrames,
     };
 
     if (resolvedImageUrl) {
       payload.image = resolvedImageUrl;
-      payload.extra_body = {
-        image: [resolvedImageUrl],
-      };
+      payload.mode = 'ti2vid';
     }
 
     const task = await createVideoTask(payload);
@@ -1590,10 +1975,18 @@ router.post('/generate-video', async (req, res) => {
       success: true,
       message: imageUrl ? '图生视频任务已提交' : '文生视频任务已提交',
       taskId: task.taskId,
+      videoId: task.videoId,
       status: task.status,
+      providerStatus: task.providerStatus,
       videoUrl: task.videoUrl,
-      duration: safeDuration,
+      progress: task.progress,
+      providerProgress: task.providerProgress,
+      done: task.done,
+      errorMessage: task.errorMessage,
+      duration: actualDuration,
       numFrames,
+      frameRate,
+      requestedDuration: safeDuration,
       data: task.raw,
     });
   } catch (error) {
@@ -1618,14 +2011,21 @@ router.get('/generate-video/:taskId', async (req, res) => {
       });
     }
 
-    const task = await getVideoTask(taskId);
+    const task = await getVideoTask(taskId, req.query.videoId);
 
     res.json({
       success: true,
       taskId: task.taskId || taskId,
+      videoId: task.videoId || String(req.query.videoId || '').trim() || null,
       status: task.status,
+      providerStatus: task.providerStatus,
       videoUrl: task.videoUrl,
       progress: task.progress,
+      providerProgress: task.providerProgress,
+      done: task.done,
+      errorMessage: task.errorMessage,
+      transientError: Boolean(task.transientError),
+      retryAttempt: task.retryAttempt || 0,
       data: task.raw,
     });
   } catch (error) {

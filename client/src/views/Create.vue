@@ -131,6 +131,7 @@
                   <label class="field-label">视频尺寸</label>
                   <el-radio-group v-model="videoOptions.size">
                     <el-radio-button label="512x512">512x512</el-radio-button>
+                    <el-radio-button label="1152x768">1152x768</el-radio-button>
                     <el-radio-button label="1280x720">1280x720</el-radio-button>
                     <el-radio-button label="720x1280">720x1280</el-radio-button>
                   </el-radio-group>
@@ -138,7 +139,7 @@
 
                 <div class="field-row stack">
                   <label class="field-label">视频时长</label>
-                  <el-slider v-model="videoOptions.duration" :min="3" :max="10" show-input />
+                  <el-slider v-model="videoOptions.duration" :min="3" :max="18" show-input />
                 </div>
               </template>
             </div>
@@ -178,6 +179,12 @@
             <el-icon class="video-icon"><VideoPlay /></el-icon>
             <p>{{ videoStatusText }}</p>
             <el-progress :percentage="videoProgress" :stroke-width="10" />
+            <div v-if="videoTaskId || supplierStatusText || supplierProgressText" class="video-meta">
+              <span v-if="videoTaskId">Task ID: {{ videoTaskId }}</span>
+              <span v-if="supplierStatusText">Supplier Status: {{ supplierStatusText }}</span>
+              <span v-if="supplierProgressText">Supplier Progress: {{ supplierProgressText }}</span>
+            </div>
+            <p v-if="videoErrorText" class="video-error">{{ videoErrorText }}</p>
           </div>
 
           <div v-else-if="creationMode === 'image' && resultImages.length" class="image-grid">
@@ -260,12 +267,16 @@ const generatingImage = ref(false)
 const generatingVideo = ref(false)
 const analyzingPrompt = ref(false)
 const videoTaskId = ref('')
+const videoId = ref('')
 const videoProgress = ref(0)
 const MAX_REFERENCE_IMAGE_SIZE = 10 * 1024 * 1024
-const VIDEO_POLL_INTERVAL_MS = 6000
+const VIDEO_POLL_INTERVAL_MS = 8000
 const VIDEO_MAX_POLL_ATTEMPTS = 150
 const VIDEO_MAX_QUERY_ERRORS = 5
 const videoStatusText = ref('等待提交视频任务')
+const supplierStatusText = ref('')
+const supplierProgressText = ref('')
+const videoErrorText = ref('')
 let activeVideoPoll = null
 
 const imageOptions = reactive({
@@ -274,7 +285,7 @@ const imageOptions = reactive({
 })
 
 const videoOptions = reactive({
-  size: '1280x720',
+  size: '1152x768',
   duration: 5,
 })
 
@@ -331,8 +342,12 @@ watch(creationMode, (mode) => {
   resultImages.value = []
   resultVideo.value = ''
   videoTaskId.value = ''
+  videoId.value = ''
   videoProgress.value = 0
   videoStatusText.value = '等待提交视频任务'
+  supplierStatusText.value = ''
+  supplierProgressText.value = ''
+  videoErrorText.value = ''
   stopVideoPolling()
 })
 
@@ -544,8 +559,13 @@ const generateVideo = async () => {
   generatingVideo.value = true
   resultImages.value = []
   resultVideo.value = ''
+  videoTaskId.value = ''
+  videoId.value = ''
   videoProgress.value = 10
   videoStatusText.value = '正在提交视频任务'
+  supplierStatusText.value = ''
+  supplierProgressText.value = ''
+  videoErrorText.value = ''
 
   try {
     const response = await fetch('/ai/generate-video', {
@@ -568,16 +588,17 @@ const generateVideo = async () => {
     }
 
     videoTaskId.value = result.taskId
-    videoStatusText.value = result.message || '视频任务已提交'
+    videoId.value = result.videoId || ''
+    syncVideoTaskState(result, { fallbackStatus: 'submitted' })
+    videoStatusText.value = result.message || formatVideoStatus(String(result.status || 'submitted'))
 
-    if (result.videoUrl) {
-      resultVideo.value = result.videoUrl
-      videoProgress.value = 100
+    if (result.videoUrl || result.done) {
       ElMessage.success('视频生成完成')
+      generatingVideo.value = false
       return
     }
 
-    await pollVideoTask(result.taskId)
+    await pollVideoTask(result.taskId, result.videoId)
   } catch (error) {
     console.error(error)
     ElMessage.error(error.message || '视频生成失败')
@@ -585,18 +606,25 @@ const generateVideo = async () => {
   }
 }
 
-const pollVideoTask = async (taskId) => {
+const pollVideoTask = async (taskId, currentVideoId = '') => {
   stopVideoPolling()
 
   await new Promise((resolve, reject) => {
     let attempts = 0
     let queryErrors = 0
 
-    activeVideoPoll = window.setInterval(async () => {
+    const runPoll = async () => {
       attempts += 1
 
       try {
-        const response = await fetch(`/ai/generate-video/${encodeURIComponent(taskId)}`, {
+        const query = new URLSearchParams()
+        const queryVideoId = String(videoId.value || currentVideoId || '').trim()
+        if (queryVideoId) {
+          query.set('videoId', queryVideoId)
+        }
+
+        const requestUrl = `/ai/generate-video/${encodeURIComponent(taskId)}${query.toString() ? `?${query.toString()}` : ''}`
+        const response = await fetch(requestUrl, {
           credentials: 'include',
         })
         const result = await parseJsonResponse(response)
@@ -606,17 +634,9 @@ const pollVideoTask = async (taskId) => {
         }
 
         queryErrors = 0
-        const status = String(result.status || '').toLowerCase()
-        videoStatusText.value = formatVideoStatus(status)
-        const remoteProgress = Number(result.progress)
-        videoProgress.value = Number.isFinite(remoteProgress) && remoteProgress > 0
-          ? Math.min(99, remoteProgress)
-          : Math.min(95, 20 + Math.floor(attempts * 0.75))
+        syncVideoTaskState(result, { fallbackStatus: 'processing', attempts })
 
-        if (result.videoUrl) {
-          resultVideo.value = result.videoUrl
-          videoProgress.value = 100
-          videoStatusText.value = '视频生成完成'
+        if (result.videoUrl || result.done) {
           stopVideoPolling()
           generatingVideo.value = false
           ElMessage.success('视频生成完成')
@@ -624,26 +644,35 @@ const pollVideoTask = async (taskId) => {
           return
         }
 
+        const status = String(result.status || '').toLowerCase()
         if (['failed', 'error', 'cancelled', 'canceled'].includes(status)) {
-          throw new Error(result.error || '视频任务失败')
+          throw new Error(result.errorMessage || result.error || '视频任务失败')
         }
 
         if (attempts >= VIDEO_MAX_POLL_ATTEMPTS) {
           throw new Error('视频生成超时，请稍后重试')
         }
+
+        activeVideoPoll = window.setTimeout(runPoll, VIDEO_POLL_INTERVAL_MS)
       } catch (error) {
         queryErrors += 1
         if (queryErrors < VIDEO_MAX_QUERY_ERRORS && attempts < VIDEO_MAX_POLL_ATTEMPTS) {
           videoStatusText.value = '视频服务繁忙，正在继续等待'
-          videoProgress.value = Math.min(95, videoProgress.value || 20)
+          videoProgress.value = Math.min(97, Math.max(videoProgress.value || 0, 15))
+          supplierStatusText.value = supplierStatusText.value || 'query_error'
+          supplierProgressText.value = supplierProgressText.value || 'unknown'
+          activeVideoPoll = window.setTimeout(runPoll, VIDEO_POLL_INTERVAL_MS)
           return
         }
 
         stopVideoPolling()
         generatingVideo.value = false
+        videoErrorText.value = error.message || '视频生成失败'
         reject(error)
       }
-    }, VIDEO_POLL_INTERVAL_MS)
+    }
+
+    activeVideoPoll = window.setTimeout(runPoll, 0)
   }).catch((error) => {
     ElMessage.error(error.message || '视频生成失败')
   })
@@ -651,9 +680,70 @@ const pollVideoTask = async (taskId) => {
 
 const stopVideoPolling = () => {
   if (activeVideoPoll) {
-    window.clearInterval(activeVideoPoll)
+    window.clearTimeout(activeVideoPoll)
     activeVideoPoll = null
   }
+}
+
+const syncVideoTaskState = (result = {}, options = {}) => {
+  const normalizedStatus = String(result.status || options.fallbackStatus || '').toLowerCase()
+  const providerStatus = String(result.providerStatus || result.status || options.fallbackStatus || '').trim()
+  const providerProgress = result.providerProgress
+  const progressValue = Number(result.progress)
+
+  if (result.taskId) {
+    videoTaskId.value = String(result.taskId)
+  }
+
+  if (result.videoId) {
+    videoId.value = String(result.videoId)
+  }
+
+  videoStatusText.value = formatVideoStatus(normalizedStatus)
+  supplierStatusText.value = providerStatus || ''
+  supplierProgressText.value = formatSupplierProgress(providerProgress)
+  videoErrorText.value = result.errorMessage || ''
+
+  if (result.videoUrl) {
+    resultVideo.value = result.videoUrl
+  }
+
+  if (result.done || result.videoUrl) {
+    videoProgress.value = 100
+    videoStatusText.value = '视频生成完成'
+    return
+  }
+
+  if (normalizedStatus.includes('succeed') || normalizedStatus.includes('complete')) {
+    videoProgress.value = Math.max(videoProgress.value || 0, 99)
+    videoStatusText.value = '供应商已完成，等待视频链接回传'
+    return
+  }
+
+  if (Number.isFinite(progressValue) && progressValue > 0) {
+    videoProgress.value = Math.max(videoProgress.value || 0, Math.min(99, progressValue))
+    return
+  }
+
+  const attempts = Number(options.attempts || 0)
+  const fallbackProgress = normalizedStatus.includes('queue')
+    ? 8 + Math.min(20, attempts * 2)
+    : normalizedStatus.includes('submit')
+      ? 12 + Math.min(18, attempts * 2)
+      : 24 + Math.min(70, Math.floor(attempts * 1.8))
+
+  videoProgress.value = Math.max(videoProgress.value || 0, Math.min(97, fallbackProgress))
+}
+
+const formatSupplierProgress = (value) => {
+  if (value == null || value === '') return ''
+
+  const numericValue = Number(value)
+  if (Number.isFinite(numericValue)) {
+    return `${Math.max(0, Math.min(100, Math.round(numericValue)))}%`
+  }
+
+  return String(value)
 }
 
 const formatVideoStatus = (status) => {
@@ -1043,6 +1133,30 @@ const copyVideoLink = async () => {
 .video-loading {
   flex-direction: column;
   gap: 16px;
+}
+
+.video-meta {
+  width: min(100%, 520px);
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: rgba(15, 23, 42, 0.06);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+}
+
+.video-error {
+  width: min(100%, 520px);
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.24);
+  color: #b91c1c;
+  font-size: 0.9rem;
+  line-height: 1.5;
 }
 
 .video-icon {
