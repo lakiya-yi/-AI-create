@@ -30,6 +30,8 @@ const REQUIRED_VIDEO_STAGES = Object.values(STAGES);
 const EDITABLE_STAGES = new Set(Object.values(STAGES));
 const DEFAULT_CHARACTER_RULE = '如未明确指定人物设定，默认所有主要出镜人物为 18-30 岁亚洲面孔。';
 const DISPLAY_LANGUAGE_RULE = '所有用于展示、编辑、审核的生成内容默认使用中文表达。';
+const CHARACTER_CONSISTENCY_RULE =
+  '同一故事中的同一人物必须保持同一身份与外观底模一致，固定年龄感、脸部特征、发型、体态和核心服装锚点，跨镜头只允许变化动作、表情、机位、景别和场景，不得把同一人物生成成不同的人。';
 
 const STORY_PACKS = [
   {
@@ -292,6 +294,69 @@ function ensureDefaultCharacterRule(text = '') {
   return `${value}。${DEFAULT_CHARACTER_RULE}`;
 }
 
+function normalizeAssetText(value, maxLength = 400) {
+  return cleanText(String(value || '').replace(/\s+/g, ' ').trim(), maxLength);
+}
+
+function getRoleAssets(assets = []) {
+  if (!Array.isArray(assets)) return [];
+  return assets.filter((item) => String(item?.type || '').trim() === 'role' && String(item?.name || '').trim());
+}
+
+function buildRoleAnchor(asset) {
+  const name = normalizeAssetText(asset?.name, 60);
+  const description = normalizeAssetText(asset?.description, 220);
+  const prompt = normalizeAssetText(asset?.prompt, 260);
+  const parts = [description, prompt].filter(Boolean);
+  if (!name) return '';
+  if (!parts.length) return `${name}：保持同一人物外观底模一致`;
+  return `${name}：${parts.join('；')}`;
+}
+
+function buildCharacterConsistencyGuide(assets = []) {
+  const roleAnchors = getRoleAssets(assets).map(buildRoleAnchor).filter(Boolean).slice(0, 16);
+  const lines = [
+    `人物一致性总规则：${CHARACTER_CONSISTENCY_RULE}`,
+    roleAnchors.length ? `角色统一设定：${roleAnchors.join(' / ')}` : '',
+  ].filter(Boolean);
+  return lines.join('\n');
+}
+
+function buildCharacterConsistencySuffix(prompt = '', assets = []) {
+  const guide = buildCharacterConsistencyGuide(assets);
+  const value = String(prompt || '').trim();
+  if (!guide) return ensureDefaultCharacterRule(value);
+  if (!value) return `${DEFAULT_CHARACTER_RULE}。${guide}`;
+  if (value.includes(CHARACTER_CONSISTENCY_RULE)) return ensureDefaultCharacterRule(value);
+  return ensureDefaultCharacterRule(`${value}。${guide}`);
+}
+
+function buildAssetPromptContext(assets = []) {
+  const roles = getRoleAssets(assets)
+    .map((asset) => ({
+      name: normalizeAssetText(asset?.name, 60),
+      description: normalizeAssetText(asset?.description, 220),
+      prompt: normalizeAssetText(asset?.prompt, 260),
+    }))
+    .filter((item) => item.name)
+    .slice(0, 16);
+
+  const scenes = (Array.isArray(assets) ? assets : [])
+    .filter((item) => ['scene', 'tool'].includes(String(item?.type || '').trim()) && String(item?.name || '').trim())
+    .map((asset) => ({
+      name: normalizeAssetText(asset?.name, 60),
+      type: normalizeAssetText(asset?.type, 20),
+      description: normalizeAssetText(asset?.description, 180),
+    }))
+    .slice(0, 24);
+
+  return {
+    roles,
+    scenes,
+    consistencyGuide: buildCharacterConsistencyGuide(assets),
+  };
+}
+
 function extractVideoStatusPayload(data) {
   const findFirstUrl = (value) => {
     if (!value) return null;
@@ -378,12 +443,12 @@ function isVideoTaskId(value = '') {
   return /^(task|video)[_-]/i.test(String(value || '').trim());
 }
 
-function buildShortDramaVideoPayload(project, shot) {
+function buildShortDramaVideoPayload(project, shot, assets = []) {
   const { width, height } = parseVideoSizeByRatio(project.video_ratio);
   const frameRate = 24;
   const shotDuration = Math.min(Number(project.episode_duration || 60), 6);
   const { numFrames } = normalizeVideoFrameCount(shotDuration, frameRate);
-  const prompt = ensureDefaultCharacterRule(String(shot.video_prompt || shot.action || '').trim());
+  const prompt = buildCharacterConsistencySuffix(String(shot.video_prompt || shot.action || '').trim(), assets);
   const imageUrl = String(shot.image_url || '').trim();
   const negativePrompt = cleanText(
     [
@@ -1012,6 +1077,7 @@ function buildProjectContext(project, chapters, outputs = {}) {
     `题材摘要：${storyPack.summary}`,
     `展示语言规则：${DISPLAY_LANGUAGE_RULE}`,
     `人物默认规则：${DEFAULT_CHARACTER_RULE}`,
+    `人物一致性规则：${CHARACTER_CONSISTENCY_RULE}`,
     `视觉风格：${project.style || '未指定'}`,
     `项目简介：${project.synopsis || '未填写'}`,
     outputs[STAGES.events]?.content ? `事件提炼：\n${outputs[STAGES.events].content}` : '',
@@ -1033,6 +1099,7 @@ function getStagePrompt(stage, project, chapters = []) {
     'Output should be directly usable for the next stage.',
     'All display-ready content must be written in Chinese unless a field explicitly requires another language.',
     'If a character demographic is not explicitly specified, default to 18-30-year-old Asian faces for all major on-screen characters.',
+    'The same character must keep the same identity and appearance model across all shots. Do not change face, hairstyle, body shape, or core outfit anchors for the same named role.',
     getStoryPackGuidance(stage, storyPack),
   ]
     .filter(Boolean)
@@ -1067,7 +1134,7 @@ function getStagePrompt(stage, project, chapters = []) {
     [STAGES.videoPrompts]: {
       system: `${common}\nConvert storyboards into video prompts.`,
       user:
-        '请按每个镜头输出视频提示词 JSON 数组，字段：episode_no, shot_no, action_cn, video_prompt, camera_motion, duration_seconds, negative_prompt。除字段名外，所有字段内容都使用中文；如未明确指定人物设定，默认所有主要人物为 18-30 岁亚洲面孔。',
+        '请按每个镜头输出视频提示词 JSON 数组，字段：episode_no, shot_no, action_cn, video_prompt, camera_motion, duration_seconds, negative_prompt。除字段名外，所有字段内容都使用中文；如未明确指定人物设定，默认所有主要人物为 18-30 岁亚洲面孔。同名角色跨镜头必须保持同一外观底模一致，不得把同一人物写成不同长相、不同发型或不同体态的人。',
     },
   };
 
@@ -1095,9 +1162,10 @@ async function runAssetStage(project, chapters, outputs) {
       'Return JSON array only.',
       DISPLAY_LANGUAGE_RULE,
       'If a character demographic is not explicitly specified, default to 18-30-year-old Asian faces for all major on-screen characters.',
+      'For role assets, write reusable identity anchors so the same character can stay visually consistent across all later storyboard and video shots.',
       `Current genre: ${storyPack.label}. ${storyPack.assetGuidance}`,
     ].join('\n'),
-    `${context}\n\n请提取角色、场景、道具资产，返回 JSON 数组。每项字段：name,type,description,prompt。type 只能是 role、scene、tool。所有字段内容都使用中文；角色类资产如未明确指定人物设定，默认写成 18-30 岁亚洲面孔。`,
+    `${context}\n\n请提取角色、场景、道具资产，返回 JSON 数组。每项字段：name,type,description,prompt。type 只能是 role、scene、tool。所有字段内容都使用中文；角色类资产如未明确指定人物设定，默认写成 18-30 岁亚洲面孔。对 role 类型，description 和 prompt 必须写成可复用的人物统一设定，至少覆盖身份、年龄感、脸部特征、发型、体态、核心服装锚点，并保证后续所有分镜都按同一底模延续。`,
     0.3
   );
 
@@ -1140,15 +1208,18 @@ async function runStoryboardStage(project, chapters, outputs) {
   const context = buildProjectContext(project, chapters, outputs);
   const assets = await getAssets(project.id);
   const storyPack = inferStoryPack(project, chapters);
+  const assetPromptContext = buildAssetPromptContext(assets);
   const content = await generateText(
     [
       'You are a storyboard director for AI short drama production.',
       'Return JSON array only.',
       DISPLAY_LANGUAGE_RULE,
       'If a character demographic is not explicitly specified, default to 18-30-year-old Asian faces for all major on-screen characters.',
+      'The same named character must remain the same person across every storyboard shot.',
+      'Treat role assets as fixed character base models. Reuse the same face, hairstyle, body shape, and core outfit anchors for every later shot of that role.',
       `Current genre: ${storyPack.label}. ${storyPack.storyboardGuidance}`,
     ].join('\n'),
-    `${context}\n\n可用资产：${JSON.stringify(assets)}\n\n请输出分镜 JSON 数组。每项字段：episode_no,shot_no,scene,action,dialogue,camera,image_prompt,video_prompt。所有字段内容都使用中文；如未明确指定人物设定，默认所有主要人物为 18-30 岁亚洲面孔。每集控制在 5-10 个镜头。`,
+    `${context}\n\n可用资产：${JSON.stringify(assets)}\n\n角色统一设定参考：${JSON.stringify(assetPromptContext.roles)}\n\n人物一致性硬约束：${assetPromptContext.consistencyGuide}\n\n请输出分镜 JSON 数组。每项字段：episode_no,shot_no,scene,action,dialogue,camera,image_prompt,video_prompt。所有字段内容都使用中文；如未明确指定人物设定，默认所有主要人物为 18-30 岁亚洲面孔。每集控制在 5-10 个镜头。凡是同名角色重复出镜，image_prompt 与 video_prompt 都必须沿用该角色资产中的统一设定，只改动作、表情、景别、镜头和场景，不得改人物身份和长相。`,
     0.4
   );
 
@@ -1161,8 +1232,8 @@ async function runStoryboardStage(project, chapters, outputs) {
       action: String(item.action || '').trim(),
       dialogue: String(item.dialogue || '').trim(),
       camera: String(item.camera || '').trim(),
-      image_prompt: ensureDefaultCharacterRule(String(item.image_prompt || '').trim()),
-      video_prompt: ensureDefaultCharacterRule(String(item.video_prompt || item.video_prompt_en || '').trim()),
+      image_prompt: buildCharacterConsistencySuffix(String(item.image_prompt || '').trim(), assets),
+      video_prompt: buildCharacterConsistencySuffix(String(item.video_prompt || item.video_prompt_en || '').trim(), assets),
     }))
     .slice(0, 120);
 
@@ -1716,6 +1787,7 @@ router.post('/projects/:projectId/generate-videos', async (req, res) => {
       return res.status(400).json({ success: false, message: '未找到可生成的视频分镜' });
     }
 
+    const assets = await getAssets(project.id);
     const results = [];
 
     await updateProjectStatus(project.id, 'generating_videos');
@@ -1734,7 +1806,7 @@ router.post('/projects/:projectId/generate-videos', async (req, res) => {
       }
 
       try {
-        const task = await createVideoTask(buildShortDramaVideoPayload(project, shot));
+        const task = await createVideoTask(buildShortDramaVideoPayload(project, shot, assets));
         const storedVideoValue = task.videoUrl || task.videoId || task.taskId || '';
         await queryAsync(
           `
@@ -1978,7 +2050,8 @@ router.post('/projects/:projectId/storyboards/:storyboardId/regenerate-video', a
       return res.status(400).json({ success: false, message: '该镜头缺少视频提示词，无法重新生成' });
     }
 
-    const task = await createVideoTask(buildShortDramaVideoPayload(project, shot));
+    const assets = await getAssets(project.id);
+    const task = await createVideoTask(buildShortDramaVideoPayload(project, shot, assets));
     const storedVideoValue = task.videoUrl || task.videoId || task.taskId || '';
     await queryAsync(
       `

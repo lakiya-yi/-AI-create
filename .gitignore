@@ -1,4 +1,6 @@
 backen/dist/
+backen/upload/
+client/dist/
 backen/mobile/node_modules/
 backen/mobile/platforms/
 backen/mobile/plugins/
